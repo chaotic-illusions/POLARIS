@@ -250,10 +250,10 @@
     // The opening is built as it is when a page loads, with the clock running (silently), and moved
     // there two frames on. Built with the clock held, some pieces kept their first look (hidden, or
     // mid-flare) wherever they were moved to.
-    moving = { t: ask.t || 0, play: !!ask.play };
+    const to = (moving = { t: ask.t || 0, play: !!ask.play });
     hold(true);
     realRAF(() => realRAF(() => {
-      const to = moving;
+      if (moving !== to) return; // built again meanwhile (two changes at once): that build moves it
       moving = null;
       hold(false);
       seek(to.t);
@@ -305,8 +305,10 @@
   async function retime({ steps, layers }) {
     const r = root();
     if (!r || !window.LcarsFlow || zero == null) return;
-    const playing = live;
-    again = { t: t() ?? 0, play: playing, rate };
+    // Built again before the last build has settled (two changes at once): it goes where that one was going.
+    const p = moving ?? again;
+    again = { t: p?.t ?? t() ?? 0, play: p?.play ?? live, rate };
+    moving = null;
     if (audible()) opening?.sound.stop();
     hold(false);
     vt = zero;
@@ -325,6 +327,11 @@
      * lcars/flow.js; settling while it's being built to be moved somewhere (seek after it has).
      */
     state: () => ({ t: (moving ?? again)?.t ?? t(), playing: (moving ?? again)?.play ?? live, settling: !!(moving ?? again), rate, end: opening?.timeline.end ?? 0, timeline: opening?.timeline ?? null, page: page() }),
-    play, pause, seek, step, setRate, config, retime,
+    // While it's being built (to be moved), the controls change where it goes, not where it is.
+    play: () => { const p = moving ?? again; if (p) p.play = true; else play(); },
+    pause: () => { const p = moving ?? again; if (p) p.play = false; else pause(); },
+    seek: (ms) => { const p = moving ?? again; if (p) p.t = Math.max(0, ms); else seek(ms); },
+    step: (ms) => { const p = moving ?? again; if (p) Object.assign(p, { play: false, t: Math.max(0, p.t + ms) }); else step(ms); },
+    setRate, config, retime,
   });
 })();

@@ -668,7 +668,9 @@
    * data-flow-steps (or opts.steps): the parts' timing, read safely. Keys "frame",
    * "content", "lead" (the lead sound) and the step numbers, each { start, length }
    * in ms (and a step's sound; and from earlier versions, "delay" in ms after the
-   * part before, and a step's "at" in seconds); anything left out is auto.
+   * part before, and a step's "at" in seconds); anything left out is auto. The
+   * content and each step may say how they come in: effect (EFFECTS), from (a
+   * wipe's side) and order ("turn": one after another, "together").
    */
   function stepConfig(root, opts) {
     let conf = opts.steps;
@@ -678,7 +680,8 @@
     for (const [n, c] of Object.entries(conf || {})) {
       if (!/^(\d+|frame|content|lead)$/.test(n) || !c || typeof c !== "object") continue;
       out[n] = { start: num(c.start), at: num(c.at), delay: num(c.delay), length: num(c.length), sound: typeof c.sound === "string" ? c.sound : "",
-        name: typeof c.name === "string" ? c.name : "" };
+        name: typeof c.name === "string" ? c.name : "",
+        effect: EFFECTS.includes(c.effect) ? c.effect : "", from: c.from in WIPE_FROM ? c.from : "left", order: c.order === "together" ? "together" : "turn" };
     }
     return out;
   }
@@ -688,6 +691,20 @@
    * part's own delay and length adjusts from. Without sound the frame draws at
    * its style's speed, so its length depends on the page.
    */
+  /**
+   * How a clip can come in, instead of each piece its own way (bars grow, words
+   * type, pictures scan): every piece in it the same way, one after another in
+   * reading order or all together, within the clip's length.
+   *   grow  along its long side      wipe   from a side (from)     open   from the middle
+   *   type  left to right, in steps  scan   down, behind a line    fade
+   *   key   flickers on              flash  comes on bright and settles
+   */
+  const EFFECTS = ["grow", "wipe", "open", "type", "scan", "fade", "key", "flash"];
+  const WIPE_FROM = {
+    left: "inset(-2px 100% -2px -2px)", right: "inset(-2px -2px -2px 100%)",
+    top: "inset(-2px -2px 100% -2px)", bottom: "inset(100% -2px -2px -2px)",
+  };
+
   const AUTO = {
     contentAfterFrame: 100, // the content starts this long after the frame stands
     stepEvery: 700,         // without sound: steps come this often after the content
@@ -753,12 +770,24 @@
     // Lay out as it ends up (the rails slid apart) while working out where things are, then back to the start.
     frame(p, Infinity);
     const contentLen = parts.content?.length;
-    const contentEnd = contentLen != null ? populate(page, run, contentLen, at, contentLen)
-      : nums.length ? populate(page, run, budget(autoAt), at, budget(autoAt))
-        : populate(page, run, p.timed ? phase : 0, at);
+    let contentEnd;
+    if (parts.content?.effect) { // all of it one way; words on lcars.css buttons still key on in colour
+      const span = contentLen ?? (nums.length ? budget(autoAt) : p.timed ? phase : AUTO.lastStep);
+      const byColor = page.labels.filter((l) => l.by === "color");
+      contentEnd = Math.max(
+        comeIn([...page.labels.filter((l) => l.by !== "color").map((l) => ({ el: l.el })), ...page.content], run, parts.content, span, at),
+        byColor.length ? populate({ labels: byColor, content: [] }, run, span, at, span) : at);
+    } else {
+      contentEnd = contentLen != null ? populate(page, run, contentLen, at, contentLen)
+        : nums.length ? populate(page, run, budget(autoAt), at, budget(autoAt))
+          : populate(page, run, p.timed ? phase : 0, at);
+    }
     const stepEnds = nums.map((n, i) => {
       const items = page.stepped.filter((s) => s.step === n);
-      return revealStep(items, run, parts[n]?.length ?? budget(base[i]), starts[i]);
+      const span = parts[n]?.length ?? budget(base[i]);
+      if (!parts[n]?.effect) return revealStep(items, run, span, starts[i]);
+      for (const s of items) for (const l of s.labels) l.style.visibility = ""; // its words come with it
+      return comeIn(items.map((s) => ({ el: s.el, how: s.role })), run, parts[n], span, starts[i]);
     });
     frame(p, 0);
 
@@ -827,6 +856,46 @@
     const shapes = items.some((s) => s.role === "shape");
     const rest = Math.max(150, shapes ? span - grow : span);
     return Math.max(shapes ? at + grow : at, populate(sub, run, rest, at + (shapes ? grow : 0), rest));
+  }
+
+  /**
+   * A clip's pieces come in its way (fx: { effect, from, order }, EFFECTS),
+   * within span ms from at ms: one after another in reading order, each taking
+   * half the span, or all together, each the whole span. items: { el, how }
+   * (a PADD starts on its cue, as well). Returns when it's done (ms from now).
+   */
+  function comeIn(items, run, fx, span, at) {
+    const list = items.map((x) => ({ ...x, r: x.el.getBoundingClientRect() }))
+      .sort((a, b) => Math.round(a.r.top / 12) - Math.round(b.r.top / 12) || a.r.left - b.r.left);
+    const n = list.length;
+    const len = Math.max(100, span);
+    const together = fx.order === "together" || n < 2;
+    const each = together ? len : Math.max(100, len * 0.5);
+    const gap = together ? 0 : (len - each) / (n - 1);
+    let done = at;
+    list.forEach(({ el, how, r }, i) => {
+      const delay = at + i * gap, opts = { duration: each, delay, fill: "backwards" };
+      const wide = r.width >= r.height;
+      const clip = (from, easing = "linear") => run.anims.push(el.animate([{ clipPath: from }, { clipPath: "inset(-2px)" }], { ...opts, easing }));
+      if (how === "padd") {
+        const start = () => { el.style.visibility = ""; el.restart?.() ?? el.querySelector("trek-padd")?.restart?.(); };
+        if (run.cues) run.cues.push({ el, at: delay, on: false, show: start, hide: () => { el.style.visibility = "hidden"; } });
+        else start();
+      } else el.style.visibility = ""; // hidden by its animation until its time
+      switch (fx.effect) {
+        case "grow": clip(wide ? WIPE_FROM.left : WIPE_FROM.top, "cubic-bezier(0.3, 0, 0.2, 1)"); break;
+        case "wipe": clip(WIPE_FROM[fx.from] || WIPE_FROM.left); break;
+        case "open": clip(wide ? "inset(-2px 50% -2px 50%)" : "inset(50% -2px 50% -2px)", "cubic-bezier(0.3, 0, 0.2, 1)"); break;
+        case "type": clip(WIPE_FROM.left, "steps(14, end)"); break;
+        case "scan": scan(el, r, delay, run, each); break;
+        case "key": run.anims.push(el.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0, offset: 0.45 }, { opacity: 1 }], opts)); break;
+        case "flash": run.anims.push(el.animate([{ opacity: 0, filter: "brightness(2.6) saturate(0.3)" },
+          { opacity: 1, filter: "brightness(2.6) saturate(0.3)", offset: 0.08 }, { opacity: 1, filter: "none" }], { ...opts, easing: "ease-out" })); break;
+        default: run.anims.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { ...opts, easing: "ease-in-out" })); // fade
+      }
+      done = Math.max(done, delay + each + (fx.effect === "scan" ? 30 : 0));
+    });
+    return done;
   }
 
   /**

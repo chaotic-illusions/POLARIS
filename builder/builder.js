@@ -859,11 +859,16 @@
    * The opening's parts' timing (data-flow-steps, as lcars/flow.js reads it):
    * keys "frame", "content", the step numbers (the clips) and "lead" (the lead
    * sound), each with a start (ms from the opening's start) and a length (ms),
-   * either left out for auto. A clip has its own sound and title. The Timeline
+   * either left out for auto. A clip has its own sound and title. The content
+   * and a clip may come in a way of their own: effect (one of CLIP_EFFECTS;
+   * none: each piece its own way), from (a wipe's side) and order ("together";
+   * none: one after another). The Timeline
    * keeps which track each sits on (track; a clip's sound, soundTrack), never
    * published. From earlier versions: "delay" (ms after the part before it
    * starts) and a step's "at" (seconds), still honoured.
    */
+  const CLIP_EFFECTS = ["grow", "wipe", "open", "type", "scan", "fade", "key", "flash"];
+  const WIPE_SIDES = ["left", "right", "top", "bottom"];
   function cleanTiming(steps) {
     const out = {};
     const ms = (v) => (v === "" || v == null ? -1 : Math.round(finite(v, -1)));
@@ -879,6 +884,11 @@
         ...(length >= 0 ? { length } : {}),
         ...(step && isSoundSrc(c.sound) ? { sound: c.sound } : {}),
         ...(step && typeof c.title === "string" && c.title.trim() ? { title: c.title.trim().slice(0, 40) } : {}),
+        ...((step || n === "content") && CLIP_EFFECTS.includes(c.effect) ? {
+          effect: c.effect,
+          ...(c.effect === "wipe" && WIPE_SIDES.includes(c.from) && c.from !== "left" ? { from: c.from } : {}),
+          ...(c.order === "together" ? { order: "together" } : {}),
+        } : {}),
         ...(track(c.track) ? { track: track(c.track) } : {}),
         ...(step && track(c.soundTrack) ? { soundTrack: track(c.soundTrack) } : {}),
       };

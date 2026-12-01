@@ -493,6 +493,16 @@ body.timeline-on .tools, body.timeline-on #stage { display: none; }
 .tl-name { height: 30px; display: flex; align-items: center; gap: 6px; padding-right: 8px; font-size: 16px; color: var(--peach); border-bottom: 1px solid #1c1c1c; }
 .tl-name.audio, .tl-lane.audio { height: 40px; }
 .tl-name .tl-remove { font-size: 13px; padding: 0 0.6em; line-height: 1.4; }
+/* The row waiting past the outermost track of each kind: drop a clip there for a new track. */
+.tl-name.new, .tl-lane.new { height: 20px; }
+.tl-name.new {
+  width: 100%; box-sizing: border-box; border: 0; border-bottom: 1px solid #1c1c1c; background: none; padding: 0 8px 0 0;
+  font: inherit; font-size: 13px; color: #555; text-align: left; cursor: pointer;
+}
+.tl-name.new:hover { color: var(--peach); }
+.tl-lane.new { background: repeating-linear-gradient(90deg, #111 0 8px, transparent 8px 16px); }
+.tl-lane.new.over { background: rgb(255 204 102 / 0.15); outline: 1px dashed #FFCC66; outline-offset: -1px; }
+.tl-lane.new .tl-clip { top: 1px; bottom: 1px; font-size: 12px; }
 .tl-lane { position: relative; height: 30px; border-bottom: 1px solid #1c1c1c; cursor: col-resize; touch-action: none; overflow: hidden; }
 .tl-empty { grid-column: 1 / -1; padding: 10px 0; font-size: 16px; color: #777; }
 .tl-clip {

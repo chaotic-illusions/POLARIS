@@ -12,6 +12,10 @@
  *     its end to change its length; double-click it for auto timing.
  *   - pieces picked on the page (click, Shift-click) become a clip, or move
  *     to another one, or back out of theirs
+ *   - how a clip comes in (its effect; lcars/flow.js comeIn), or each piece
+ *     its own way
+ *   - a new track: drag a clip past the outermost track of its kind, onto the
+ *     row waiting there (or + Video, + Audio)
  *
  * Every change goes to the project (builder.js commit), so Ctrl+Z undoes it,
  * here too. Timing and sounds re-time the page in place; pieces moving
@@ -32,6 +36,14 @@
   const SOUND_IN = 50;        // the opening's sounds start 50 ms in (lcars/flow.js)
   /** Pieces drawn with the frame; the rest come in with the content (lcars/flow.js, BOARD). */
   const FRAME_TYPES = new Set(["elbow", "block", "button", "textbar", "gauge", "frame", "quote"]);
+  const MAX_TRACKS = 20;
+  /** How a clip can come in (lcars/flow.js EFFECTS); none: each piece its own way. */
+  const EFFECTS = [
+    ["", "Each piece its own way (auto)"], ["grow", "Grow along"], ["wipe", "Wipe"], ["open", "Open from the middle"],
+    ["type", "Type"], ["scan", "Scan down"], ["fade", "Fade"], ["key", "Key on (flicker)"], ["flash", "Flash"],
+  ];
+  const EFFECT_SHORT = { grow: "Grow", wipe: "Wipe", open: "Open", type: "Type", scan: "Scan", fade: "Fade", key: "Key on", flash: "Flash" };
+  const SIDES = [["left", "From the left"], ["right", "From the right"], ["top", "From the top"], ["bottom", "From the bottom"]];
 
   let api = null;  // from builder.js
   let on = false;  // the view is showing
@@ -243,7 +255,7 @@
       const c = steps[key] || {};
       const step = /^\d+$/.test(key);
       return {
-        id: p.id, kind: "video", key, step, start: p.start, length: p.length, track: c.track || 1,
+        id: p.id, kind: "video", key, step, start: p.start, length: p.length, track: c.track || 1, effect: c.effect || "",
         label: key === "frame" ? "Frame" : key === "content" ? "Content" : c.title || `Clip ${key}`,
         own: c.start != null || c.length != null || c.delay != null || c.at != null,
       };
@@ -285,6 +297,8 @@
     const d = api.doc;
     d.steps ||= {};
     d.layers ||= [];
+    // Onto a new track: the view keeps it, even once the clip moves off it again.
+    if (track !== undefined) d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), [c.kind]: Math.min(MAX_TRACKS, Math.max(d.tracks?.[c.kind] || 1, track)) };
     if (c.kind === "video") {
       if (start !== undefined) api.setTiming(d, c.key, "start", Math.max(0, Math.round(start)));
       if (length !== undefined) api.setTiming(d, c.key, "length", Math.max(1, Math.round(length)));
@@ -427,9 +441,10 @@
     b.style.width = pct(Math.max(c.length, 1), span);
     const shown = c.kind === "audio" ? c.start - SOUND_IN : c.start;
     b.title = `${c.label.toUpperCase()}: ${Math.round(shown)} → ${Math.round(shown + c.length)} MS (${Math.round(c.length)} MS)` +
-      (c.kind === "video" ? ` · ${c.own ? "SET" : "AUTO"}` : "");
+      (c.kind === "video" ? ` · ${c.own ? "SET" : "AUTO"}${c.effect ? ` · ${EFFECT_SHORT[c.effect].toUpperCase()}` : ""}` : "");
     if (c.kind === "audio" && c.peaks?.length) b.append(wave(c.peaks));
-    b.append(el("span", "tl-label", c.kind === "audio" ? c.label : `${c.label} · ${Math.round(c.length)} ms`));
+    b.append(el("span", "tl-label", c.kind === "audio" ? c.label
+      : `${c.label}${c.effect ? ` · ${EFFECT_SHORT[c.effect]}` : ""} · ${Math.round(c.length)} ms`));
     if (c.kind === "video") b.append(el("i", "tl-grip"));
     return b;
   }
@@ -471,12 +486,27 @@
       names.append(name);
       lanes.append(lane);
     };
+    // Past the outermost track of each kind, a row for a new one: drop a clip there (or click its name).
+    const spare = (kind, n) => {
+      if (n > MAX_TRACKS) return;
+      const name = el("button", `tl-name new ${kind}`, `+ ${kind === "video" ? "V" : "A"}${n}`);
+      name.type = "button";
+      name.title = `A NEW ${kind.toUpperCase()} TRACK: DRAG A CLIP HERE, OR CLICK`;
+      name.addEventListener("click", () => addTrack(kind));
+      const lane = el("div", `tl-lane new ${kind}`);
+      lane.dataset.kind = kind;
+      lane.dataset.track = n;
+      names.append(name);
+      lanes.append(lane);
+    };
     names.append(el("div", "tl-group", "Video"));
     lanes.append(el("div", "tl-group"));
+    spare("video", m.videoTracks + 1);
     for (let n = m.videoTracks; n >= 1; n--) row("video", n, m.video.filter((c) => c.track === n));
     names.append(el("div", "tl-group", "Audio"));
     lanes.append(el("div", "tl-group"));
     for (let n = 1; n <= m.audioTracks; n++) row("audio", n, m.audio.filter((c) => c.track === n));
+    spare("audio", m.audioTracks + 1);
     lanes.append(el("div", "tl-playhead"));
     rowsEl.append(names, lanes);
     paintPicks();
@@ -491,11 +521,15 @@
     return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * state.span;
   };
   const clipById = (id) => state.model && [...state.model.video, ...state.model.audio].find((c) => c.id === id);
+  /** The lane of a kind under y; past the outermost one (above the video tracks, below the audio), that one. */
   function laneAt(y, kind) {
-    for (const lane of rowsEl.querySelectorAll(`.tl-lane[data-kind="${kind}"]`)) {
+    const all = [...rowsEl.querySelectorAll(`.tl-lane[data-kind="${kind}"]`)];
+    for (const lane of all) {
       const r = lane.getBoundingClientRect();
       if (y >= r.top && y < r.bottom) return lane;
     }
+    if (kind === "video" && all.length && y < all[0].getBoundingClientRect().top) return all[0];
+    if (kind === "audio" && all.length && y >= all.at(-1).getBoundingClientRect().bottom) return all.at(-1);
     return null;
   }
 
@@ -543,6 +577,7 @@
       if (lane && Number(lane.dataset.track) !== d.track) {
         d.track = Number(lane.dataset.track);
         lane.append(d.block);
+        for (const x of rowsEl.querySelectorAll(".tl-lane.new")) x.classList.toggle("over", x === lane);
       }
     }
     if (d.c.stepSound != null && d.mode === "move" && Math.abs(dx) < 3) d.value = d.c.start;
@@ -552,7 +587,7 @@
     const lane = d.block.parentElement;
     d.readout.style.left = pct(start, d.span);
     d.readout.style.top = `${lane.offsetTop}px`;
-    const track = `${d.c.kind === "video" ? "V" : "A"}${d.track}`;
+    const track = `${d.c.kind === "video" ? "V" : "A"}${d.track}${lane.classList.contains("new") ? " (new)" : ""}`;
     d.readout.textContent = d.mode === "length" ? `Length ${v} ms`
       : `${track} · starts at ${d.c.kind === "audio" ? v - SOUND_IN : v} ms` + (d.c.stepSound != null && d.value !== d.c.start ? " · its own sound now" : "");
   }
@@ -605,6 +640,38 @@
     pick.addEventListener("change", () => setClip(c, { track: Number(pick.value) }));
     wrap.append(pick);
     return wrap;
+  }
+  /** A choice from a list ([value, text] pairs). */
+  function pickBox(label, choices, value, onSet) {
+    const wrap = el("label", "field");
+    wrap.append(el("span", "", label));
+    const pick = document.createElement("select");
+    for (const [v, text] of choices) pick.add(new Option(text, v));
+    pick.value = value;
+    pick.addEventListener("change", () => onSet(pick.value));
+    wrap.append(pick);
+    return wrap;
+  }
+  /** How the content or a clip comes in: its effect, a wipe's side, and one after another or together. */
+  function effectFields(c) {
+    const d = api.doc, own = d.steps?.[c.key] || {};
+    const set = (name, v) => { api.setTiming(d, c.key, name, v); api.commit(); };
+    const out = [pickBox("Comes in", EFFECTS, own.effect || "", (v) => {
+      api.setTiming(d, c.key, "effect", v || null);
+      if (v !== "wipe") api.setTiming(d, c.key, "from", null);
+      if (!v) api.setTiming(d, c.key, "order", null);
+      api.commit();
+    })];
+    if (own.effect) {
+      const row = el("div", "timing-row");
+      if (own.effect === "wipe") row.append(pickBox("Side", SIDES, own.from || "left", (v) => set("from", v === "left" ? null : v)));
+      row.append(pickBox("Its pieces", [["", "One after another"], ["together", "All together"]], own.order || "", (v) => set("order", v || null)));
+      out.push(row);
+    } else {
+      out.push(note(c.key === "content" ? "Words type, pictures scan in, words on the frame key on."
+        : "Bars, buttons and gauges grow along, then their words key on; words type, pictures scan in."));
+    }
+    return out;
   }
   const actions = (...buttons) => {
     const box = el("div", "actions tight");
@@ -699,6 +766,8 @@
       fields.push(row, trackBox(c));
       const pieces = piecesOf(c.key);
       fields.push(note(`${pieces.length} piece${pieces.length === 1 ? "" : "s"}` + (c.step ? "" : `: those in no clip${c.key === "frame" ? " drawn as the frame (bars, elbows, buttons ...)" : " that aren't the frame (words, pictures ...)"}`)));
+      if (c.key === "frame") fields.push(note("The frame draws in the page's Opening style (All clips, then Opening)."));
+      else fields.push(...effectFields(c));
       if (c.step) {
         const sound = document.createElement("select");
         api.soundChoices(sound, own.sound || "none");
@@ -714,6 +783,7 @@
         fields.push(wrap);
       }
       const buttons = actions(
+        api.actionButton("Play it", "blue", () => seek(Math.max(0, c.start - 300), true)),
         api.actionButton("Pick its pieces", "orange", () => { state.picked = new Set(pieces.map((p) => p.id)); state.pick = null; paintPicks(); api.renderInspector(); }),
         api.actionButton("Auto timing", "blue", () => autoClip(c)),
       );
@@ -771,7 +841,7 @@
       ["← → (Shift: 250 ms)", "A frame back · on"],
       ["L", "Loop"],
       ["Click · Shift-click on the page", "Pick a piece · add or take one out"],
-      ["Drag a clip", "Move it (up, down: another track)"],
+      ["Drag a clip", "Move it (up, down: another track; past the last: a new one)"],
       ["Drag its end", "Its length"],
       ["Double-click a clip", "Auto timing"],
       ["Alt · Shift while dragging", "Don't snap · 1 ms steps"],
@@ -793,7 +863,7 @@
     const d = api.doc;
     const m = state.model;
     const count = kind === "video" ? m?.videoTracks ?? 1 : m?.audioTracks ?? 1;
-    d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), [kind]: Math.min(20, count + 1) };
+    d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), [kind]: Math.min(MAX_TRACKS, count + 1) };
     api.commit();
   }
 
@@ -943,6 +1013,8 @@
       if (!on) return;
       if (state.pick && !clipById(state.pick) && !/^(step-\d+|layer-\d+|lead)$/.test(state.pick)) state.pick = null;
       for (const id of [...state.picked]) if (!api.doc.pieces.some((p) => p.id === id)) state.picked.delete(id);
+      // The panel shows the clips as they now are (tracks, effects), before the page catches up with their times.
+      if (state.shown) state.model = modelOf(state.shown);
       state.dirty = true;
       sync();
       api.renderInspector();
