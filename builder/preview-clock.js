@@ -273,12 +273,16 @@
     },
   };
 
-  // Space, Home, L, T and the arrows reach the preview's controls when nothing on the page has focus.
+  // The host's keys reach it when nothing on the page has focus: Space, Home, L, the arrows, Delete
+  // and Esc; and Ctrl+Z, Ctrl+Y (undo, redo), Ctrl+1 and Ctrl+2 (the builder's views) in the Timeline.
   addEventListener("keydown", (e) => {
     if (e.target !== document.body && e.target !== document.documentElement) return;
-    if (!/^( |Home|ArrowLeft|ArrowRight|l|L|t|T)$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const plain = !mod && !e.altKey && /^( |Home|ArrowLeft|ArrowRight|l|L|Delete|Backspace|Escape)$/.test(e.key);
+    const command = mod && !e.altKey && /^[zZyY12]$/.test(e.key);
+    if (!plain && !command) return;
     e.preventDefault();
-    host.key?.(e.key, e.shiftKey);
+    host.key?.(e.key, e.shiftKey, mod);
   });
 
   const root = () => document.querySelector("[data-flow]");
@@ -316,8 +320,11 @@
   const page = () => document.querySelector('meta[name="polaris-page"]')?.content ?? "";
 
   host.attach({
-    /** Where the opening is: t in ms from its start (null before it starts), and its timeline from lcars/flow.js. */
-    state: () => ({ t: (moving ?? again)?.t ?? t(), playing: (moving ?? again)?.play ?? live, rate, end: opening?.timeline.end ?? 0, timeline: opening?.timeline ?? null, page: page() }),
+    /**
+     * Where the opening is: t in ms from its start (null before it starts), and its timeline from
+     * lcars/flow.js; settling while it's being built to be moved somewhere (seek after it has).
+     */
+    state: () => ({ t: (moving ?? again)?.t ?? t(), playing: (moving ?? again)?.play ?? live, settling: !!(moving ?? again), rate, end: opening?.timeline.end ?? 0, timeline: opening?.timeline ?? null, page: page() }),
     play, pause, seek, step, setRate, config, retime,
   });
 })();

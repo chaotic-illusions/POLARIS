@@ -49,13 +49,13 @@
  * next step starts, quicker if they must.
  *
  * Timing: the opening's parts are the frame, the content and each step. Each
- * can have its own delay (ms after the part before it starts: the content's
- * from the frame's start, step 1's from the content's) and length (ms); left
+ * can have its own start (ms from the opening's start) and length (ms); left
  * out, they're "auto", timed as above. A part with a length of its own takes
- * that long whatever the others do, so a short delay lets parts overlap.
- *   data-flow-steps='{"frame": {"length": 2500}, "2": {"delay": 400, "length": 600, "sound": "sounds/beep.mp3"}}'
- * ("sound" plays as a step comes in; "at", in seconds from the start, is a
- * step's start from before delays, still honoured).
+ * that long whatever the others do, so parts may overlap. The lead sound (the
+ * power-up, or the page's own) can start later too ("lead": {"start": ms}).
+ *   data-flow-steps='{"frame": {"start": 200, "length": 2500}, "2": {"start": 3900, "length": 600, "sound": "sounds/beep.mp3"}}'
+ * ("sound" plays as a step comes in. Still honoured, from earlier versions:
+ * "delay", ms after the part before it starts, and a step's "at", seconds.)
  *
  * Your own sound: data-flow-sound="sounds/opening.mp3" plays that file
  * instead of the power-up, and the opening takes as long as it does (the
@@ -666,8 +666,9 @@
 
   /**
    * data-flow-steps (or opts.steps): the parts' timing, read safely. Keys "frame",
-   * "content" and the step numbers, each { delay, length } in ms (and a step's
-   * sound, and its "at" in seconds from before delays); anything left out is auto.
+   * "content", "lead" (the lead sound) and the step numbers, each { start, length }
+   * in ms (and a step's sound; and from earlier versions, "delay" in ms after the
+   * part before, and a step's "at" in seconds); anything left out is auto.
    */
   function stepConfig(root, opts) {
     let conf = opts.steps;
@@ -675,8 +676,8 @@
     const num = (v) => (v !== "" && v != null && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
     const out = {};
     for (const [n, c] of Object.entries(conf || {})) {
-      if (!/^(\d+|frame|content)$/.test(n) || !c || typeof c !== "object") continue;
-      out[n] = { at: num(c.at), delay: num(c.delay), length: num(c.length), sound: typeof c.sound === "string" ? c.sound : "",
+      if (!/^(\d+|frame|content|lead)$/.test(n) || !c || typeof c !== "object") continue;
+      out[n] = { start: num(c.start), at: num(c.at), delay: num(c.delay), length: num(c.length), sound: typeof c.sound === "string" ? c.sound : "",
         name: typeof c.name === "string" ? c.name : "" };
     }
     return out;
@@ -706,11 +707,14 @@
   function go(p, run, audio) {
     const { page, conf, endAll } = p;
     const parts = p.steps || {};
-    const soundEnd = p.soundEnd || SOUND_END;
-    const autoFrame = p.timed ? (p.soundEnd ? Math.min(FRAME_END, soundEnd * 0.67) : FRAME_END) : endAll;
+    const lead = parts.lead?.start ?? 0; // the lead sound starts this late
+    const frameAt = parts.frame?.start ?? 0; // and the frame starts drawing this late
+    const soundLen = p.soundEnd || SOUND_END;
+    const soundEnd = lead + soundLen;
+    const autoFrame = p.timed ? (p.soundEnd ? Math.min(FRAME_END, soundLen * 0.67) : FRAME_END) : endAll;
     const frameLen = Math.max(1, parts.frame?.length ?? autoFrame);
     const rate = endAll > 0 ? endAll / frameLen : 1; // build ms per real ms
-    const real = (t) => t / rate;
+    const real = (t) => frameAt + t / rate;
     if (conf.joints) { // elbows flare as they form
       for (const s of page.shapes.filter((q) => q.kind === "elbow")) {
         run.anims.push(s.el.animate([{ filter: "brightness(1.9) saturate(0.5)" }, { filter: "none" }],
@@ -725,11 +729,11 @@
         ));
       }
     }
-    if (audio.presses) systemsOnline(p, run, audio.presses, rate);
+    if (audio.presses) systemsOnline(p, run, audio.presses, rate, lead, frameAt);
 
     // After the frame: the content, then each step, sharing the time to the sound's end (or brisk, without).
-    const autoAt = frameLen + AUTO.contentAfterFrame; // once the frame stands: drawn, and (a sheet opening) fully parted
-    const at = parts.content?.delay ?? autoAt;
+    const autoAt = frameAt + frameLen + AUTO.contentAfterFrame; // once the frame stands: drawn, and (a sheet opening) fully parted
+    const at = parts.content?.start ?? (parts.content?.delay != null ? frameAt + parts.content.delay : autoAt);
     const nums = [...new Set(page.stepped.map((s) => s.step))].sort((a, b) => a - b);
     const tail = p.timed ? Math.max(200 * (nums.length + 1), soundEnd - autoAt) : 0;
     const phase = p.timed ? tail / (nums.length + 1) : AUTO.stepEvery;
@@ -742,9 +746,9 @@
       if (Number.isFinite(next)) return next - t;
       return p.timed ? Math.max(phase, soundEnd - t) : AUTO.lastStep;
     };
-    // Where each step starts: its delay after the part before it, or the auto plan.
+    // Where each step starts: its own start, or its delay after the part before it, or the auto plan.
     let prev = at;
-    const starts = nums.map((n, i) => (prev = parts[n]?.delay != null ? prev + parts[n].delay : base[i]));
+    const starts = nums.map((n, i) => (prev = parts[n]?.start ?? (parts[n]?.delay != null ? prev + parts[n].delay : base[i])));
 
     // Lay out as it ends up (the rails slid apart) while working out where things are, then back to the start.
     frame(p, Infinity);
@@ -759,10 +763,10 @@
     frame(p, 0);
 
     // The sound, as a plan that can start from any moment.
-    const plan = soundPlan(audio, nums.map((n, i) => ({ n, at: starts[i], sound: parts[n]?.sound || "", name: parts[n]?.name || "" })));
+    const plan = soundPlan(audio, nums.map((n, i) => ({ n, at: starts[i], sound: parts[n]?.sound || "", name: parts[n]?.name || "" })), lead);
 
     const render = (t) => {
-      let busy = frame(p, t * rate);
+      let busy = frame(p, Math.max(0, t - frameAt) * rate) || t < frameAt;
       for (const c of run.cues) {
         const on = t >= c.at;
         if (on !== c.on) { c.on = on; on ? c.show() : c.hide(); }
@@ -773,10 +777,10 @@
     // A part with a length of its own shows that long (its pieces finish a little inside it); others, until they finish.
     const shown = (own, start, end) => Math.round(Math.max(own ?? 0, end - start, 0));
     const timeline = {
-      end: Math.round(Math.max(frameLen, contentEnd, at + (contentLen ?? 0), ...stepEnds, ...nums.map((n, i) => starts[i] + (parts[n]?.length ?? 0)),
+      end: Math.round(Math.max(frameAt + frameLen, contentEnd, at + (contentLen ?? 0), ...stepEnds, ...nums.map((n, i) => starts[i] + (parts[n]?.length ?? 0)),
         p.timed ? soundEnd : 0, plan.end)),
       parts: [
-        { id: "frame", label: "Frame", start: 0, length: Math.round(frameLen) },
+        { id: "frame", label: "Frame", start: Math.round(frameAt), length: Math.round(frameLen) },
         { id: "content", label: "Content", start: Math.round(at), length: shown(contentLen, at, contentEnd) },
         ...nums.map((n, i) => ({ id: `step-${n}`, label: `Step ${n}`, start: Math.round(starts[i]), length: shown(parts[n]?.length, starts[i], stepEnds[i]) })),
       ],
@@ -829,15 +833,15 @@
    * Each key press in the sound lights up a piece that's already drawn, like a
    * system coming online; a tick train flickers one piece through its ticks.
    */
-  function systemsOnline(p, run, presses, rate) {
+  function systemsOnline(p, run, presses, rate, lead = 0, frameAt = 0) {
     const shapes = p.page.shapes;
     const ready = (s, t) => (s.window ? t >= p.slideAt + p.slideFor : s.t + fillTime(s) <= t);
     const trains = new Map();
     for (const h of presses) {
-      const ms = h.t * 1000 + 50; // the sound starts 50 ms in
+      const ms = lead + h.t * 1000 + 50; // the sound starts 50 ms in
       let s = h.train !== undefined ? trains.get(h.train) : null;
       if (!s) {
-        const lit = shapes.filter((x) => ready(x, ms * rate));
+        const lit = shapes.filter((x) => ready(x, (ms - frameAt) * rate));
         if (!lit.length) continue;
         s = pick(lit);
         if (h.train !== undefined) trains.set(h.train, s);
@@ -956,7 +960,9 @@
     /** Fetch and decode a sound file of the page's own (once). */
     loadFile(url) {
       if (!this.fetching.has(url)) {
-        this.fetching.set(url, !this.context() ? Promise.resolve(false) : fetch(new URL(url, document.baseURI))
+        let where = null;
+        try { where = new URL(url, document.baseURI); } catch { /* not a place a sound can be: it just doesn't play */ }
+        this.fetching.set(url, !where || !this.context() ? Promise.resolve(false) : fetch(where)
           .then((res) => { if (!res.ok) throw new Error(url); return res.arrayBuffer(); })
           .then((data) => this.ctx.decodeAudioData(data))
           .then((buf) => { this.files.set(url, buf); return true; }, () => false));
@@ -1022,7 +1028,7 @@
    * its closing trill is halved in the file), and the key presses.
    * audio: { ok, own, presses, layers }; steps: [{ n, at (ms), sound }].
    */
-  function soundPlan(audio, steps) {
+  function soundPlan(audio, steps, lead = 0) {
     const plan = { clips: [], ticks: [], tracks: [], end: 0 };
     let parts = []; // the clips of the track being put together
     const clip = (buf, at, gain = 1, limited = false) => {
@@ -1039,16 +1045,16 @@
     const B = sounds.buffers;
     if (audio.own) {
       const buf = sounds.files.get(audio.own);
-      if (buf) track("lead", fileName(audio.own), 50, clip(buf, 50));
+      if (buf) track("lead", fileName(audio.own), lead + 50, clip(buf, lead + 50));
     } else if (audio.presses && B) {
-      let end = clip(B.base, 50, 1, true);
-      end = Math.max(end, clip(B.proc3, 1900, 0.7, true), clip(B.proc, 3100, 0.5, true));
+      let end = clip(B.base, lead + 50, 1, true);
+      end = Math.max(end, clip(B.proc3, lead + 1900, 0.7, true), clip(B.proc, lead + 3100, 0.5, true));
       for (const h of audio.presses) {
-        const at = 50 + h.t * 1000;
+        const at = lead + 50 + h.t * 1000;
         if (h.tick) { if (audio.ok) plan.ticks.push({ at, freq: h.tick, gain: h.gain }); }
         else end = Math.max(end, clip(B[h.key], at, h.gain, true));
       }
-      track("power-up", "Power-up", 50, end);
+      track("power-up", "Power-up", lead + 50, end);
     }
     (audio.layers || []).forEach((l, i) => {
       const buf = sounds.files.get(l.sound), at = 50 + l.at * 1000;

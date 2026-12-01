@@ -711,6 +711,8 @@
    * remembered font. In a browser, these fall back to what browsers allow.
    */
   const APP = window.__TAURI__ ?? null;
+  /** Which view of the page shows: "build" (the board) or "timeline" (builder/timeline.js); see setView. */
+  let view = "build";
   const appCall = (cmd, args) => APP.core.invoke(cmd, args);
   /*
    * The designer's builder may use the start screen's own features (the power-up):
@@ -854,24 +856,31 @@
   const fontFamily = (src) => `POLARIS ${src}`;
 
   /**
-   * The opening's parts' timing, as lcars/flow.js reads it (data-flow-steps): keys
-   * "frame", "content" and the step numbers, each with a delay (ms after the part
-   * before it starts; the frame has none) and a length (ms), either left out for
-   * auto; a step's sound; and "at", a step's start in seconds from before delays.
+   * The opening's parts' timing (data-flow-steps, as lcars/flow.js reads it):
+   * keys "frame", "content", the step numbers (the clips) and "lead" (the lead
+   * sound), each with a start (ms from the opening's start) and a length (ms),
+   * either left out for auto. A clip has its own sound and title. The Timeline
+   * keeps which track each sits on (track; a clip's sound, soundTrack), never
+   * published. From earlier versions: "delay" (ms after the part before it
+   * starts) and a step's "at" (seconds), still honoured.
    */
   function cleanTiming(steps) {
     const out = {};
     const ms = (v) => (v === "" || v == null ? -1 : Math.round(finite(v, -1)));
+    const track = (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 20 ? Number(v) : 0);
     for (const [n, c] of Object.entries(steps && typeof steps === "object" ? steps : {})) {
-      if (!/^(\d+|frame|content)$/.test(n) || !c || typeof c !== "object") continue;
-      const step = /^\d+$/.test(n);
+      if (!/^(\d+|frame|content|lead)$/.test(n) || !c || typeof c !== "object") continue;
+      const step = /^\d+$/.test(n), lead = n === "lead";
       const at = step && c.at !== "" && c.at != null ? finite(c.at, -1) : -1;
-      const delay = n === "frame" ? -1 : ms(c.delay), length = ms(c.length);
+      const start = ms(c.start), delay = n === "frame" || lead ? -1 : ms(c.delay), length = lead ? -1 : ms(c.length);
       const part = {
-        ...(at >= 0 ? { at } : {}),
-        ...(delay >= 0 ? { delay } : {}),
+        ...(start >= 0 ? { start } : at >= 0 ? { at } : {}),
+        ...(start < 0 && delay >= 0 ? { delay } : {}),
         ...(length >= 0 ? { length } : {}),
         ...(step && isSoundSrc(c.sound) ? { sound: c.sound } : {}),
+        ...(step && typeof c.title === "string" && c.title.trim() ? { title: c.title.trim().slice(0, 40) } : {}),
+        ...(track(c.track) ? { track: track(c.track) } : {}),
+        ...(step && track(c.soundTrack) ? { soundTrack: track(c.soundTrack) } : {}),
       };
       if (Object.keys(part).length) out[n] = part;
     }
@@ -894,7 +903,11 @@
     // Sounds layered on top of the opening's: each a file and when it starts (seconds from the beginning).
     doc.layers = (Array.isArray(doc.layers) ? doc.layers : [])
       .filter((l) => l && typeof l === "object" && isSoundSrc(l.sound))
-      .map((l) => ({ sound: l.sound, at: Math.max(0, finite(l.at, 0)) }));
+      .map((l) => ({ sound: l.sound, at: Math.max(0, finite(l.at, 0)),
+        ...(Number.isInteger(Number(l.track)) && Number(l.track) >= 1 && Number(l.track) <= 20 ? { track: Number(l.track) } : {}) }));
+    // How many video and audio tracks the Timeline shows (at least one of each, and as many as are used).
+    const tracks = doc.tracks && typeof doc.tracks === "object" ? doc.tracks : {};
+    doc.tracks = { video: Math.min(20, Math.max(1, Math.round(finite(tracks.video, 1)))), audio: Math.min(20, Math.max(1, Math.round(finite(tracks.audio, 1)))) };
     doc.textShapes = doc.textShapes !== false;
     if (!/^g\d+$/.test(doc.pid ?? "")) delete doc.pid; // loadSite gives it a new one
     doc.pieces = doc.pieces.filter((p) => p && typeof p === "object" && !Array.isArray(p) && Object.hasOwn(TYPES, p.type));
@@ -1071,6 +1084,7 @@
     redoStack.length = 0;
     try { localStorage.setItem(SITE_KEY, snap); } catch { /* storage unavailable */ }
     updateTitle();
+    if (view === "timeline") window.PolarisTimeline?.changed();
   }
 
   function undo() {
@@ -1199,6 +1213,7 @@
     renderSelection();
     renderInspector();
     renderPagePick();
+    if (view === "timeline") window.PolarisTimeline?.changed();
   }
 
   function renderSelection() {
@@ -1866,6 +1881,7 @@
   }
 
   function renderInspector() {
+    if (view === "timeline" && window.PolarisTimeline) return window.PolarisTimeline.inspector(inspector);
     if (multi()) return renderSeveral();
     const p = selected();
     inspector.replaceChildren();
@@ -1919,7 +1935,7 @@
     const wrap = document.createElement("label");
     wrap.className = "field";
     const cap = document.createElement("span");
-    cap.textContent = "Opening step (blank: as usual · 1, 2, 3 ... come in after, in order · in a group: the order it grows in)";
+    cap.textContent = "Opening clip (blank: with the frame or the content · 1, 2, 3 ...: that clip, timed in the Timeline (Ctrl+2) · in a group: the order it grows in)";
     const input = document.createElement("input");
     input.type = "number";
     input.min = "1";
@@ -2179,7 +2195,7 @@
     );
 
     inspector.append(section("Page", [field(doc, "title", "Page title", "text", { page: true }), fileWrap, screen, row, pageActions]),
-      section("Opening", openingSettings()), section("Sounds", soundSettings()), section("Groups", groupSettings()), section("Publish", exportSettings()),
+      section("Opening", openingSettings()), section("Groups", groupSettings()), section("Publish", exportSettings()),
       section("Help", [note, shortcutList()]));
   }
 
@@ -2196,226 +2212,23 @@
     const part = { ...(page.steps[key] || {}) };
     if (value == null) delete part[name];
     else part[name] = value;
-    if (name === "delay" && value != null) delete part.at; // a delay of its own replaces a start time from before delays
+    // A start of its own replaces how it was timed before starts (a delay after the part before, or "at" in seconds).
+    if (name === "start" && value != null) { delete part.delay; delete part.at; }
     if (Object.keys(part).length) page.steps[key] = part;
     else delete page.steps[key];
   }
 
   /**
-   * The page's opening animation: its style, then its parts (the frame, the
-   * content and each step), each with a delay and a length in ms, blank for
-   * auto, and a step's sound. The opening's sounds have their own section
-   * (soundSettings).
+   * The page's opening animation: its style. Its parts (the frame, the content
+   * and the clips), their timing and the opening's sounds are in the Timeline
+   * view (builder/timeline.js).
    */
   function openingSettings() {
     const out = [field(doc, "flow", "Opening (how the page appears)", ["console", "spread", "none"], { page: true })];
-    if (!doc.flow || doc.flow === "none") return out;
-    const rebuild = () => { commit(); renderInspector(); };
-    doc.steps ||= {};
-
-    // The steps on this page, from their pieces.
-    const counts = new Map();
-    for (const p of doc.pieces) if (p.openStep && !p.group) counts.set(p.openStep, (counts.get(p.openStep) || 0) + 1); // a group's steps are its own
-    const nums = [...counts.keys()].sort((a, b) => a - b);
     const note = document.createElement("p");
     note.className = "note";
-    note.textContent = "The frame draws, then the content comes in" + (nums.length ? ", then each step, in order" : "") + ". " +
-      "A delay is how long after the part before it starts (the content's, after the frame starts); a length, how long it takes; " +
-      "blank is auto. Or drag them on Preview's tracks: move a part for its delay, its end for its length, double-click it for auto." +
-      (nums.length ? "" : " To bring pieces in later, give them an Opening step in their panel (select several to set them together).");
-    out.push(note);
-
-    /** A delay or length box (ms; blank: auto). */
-    const msInput = (key, name, label) => {
-      const wrap = document.createElement("label");
-      wrap.className = "field";
-      const cap = document.createElement("span");
-      cap.textContent = label;
-      const input = document.createElement("input");
-      input.type = "number";
-      input.min = "0";
-      input.step = "10";
-      input.placeholder = "auto";
-      input.value = doc.steps[key]?.[name] ?? "";
-      input.addEventListener("change", () => {
-        const v = Number(input.value);
-        setTiming(doc, key, name, input.value === "" || !(v >= 0) ? null : Math.round(v));
-        rebuild();
-      });
-      wrap.append(cap, input);
-      return wrap;
-    };
-    const box = (title, key, withDelay) => {
-      const el = document.createElement("div");
-      el.className = "step-box";
-      const head = document.createElement("h3");
-      head.textContent = title;
-      const row = document.createElement("div");
-      row.className = "timing-row";
-      if (withDelay) row.append(msInput(key, "delay", "Delay (ms)"));
-      row.append(msInput(key, "length", "Length (ms)"));
-      el.append(head, row);
-      return el;
-    };
-
-    out.push(box("Frame", "frame", false), box("Content", "content", true));
-    for (const n of nums) {
-      const conf = doc.steps[n] || {};
-      const el = box(`Step ${n} · ${counts.get(n)} piece${counts.get(n) > 1 ? "s" : ""}`, String(n), true);
-      // A start time from before delays: shown while the step has one, so it can be cleared.
-      if (conf.at != null && conf.delay == null) {
-        const old = document.createElement("p");
-        old.className = "note";
-        old.textContent = `Starts at ${toMs(conf.at)} ms from the beginning (set before delays). A delay replaces it. `;
-        old.append(actionButton("Clear", "rose", () => { setTiming(doc, String(n), "at", null); rebuild(); }));
-        el.append(old);
-      }
-      el.append(soundPicker(conf.sound || "", (src) => {
-        setTiming(doc, String(n), "sound", src || null);
-        rebuild();
-      }, "Sound as it comes in"));
-      out.push(el);
-    }
-    const timed = Object.values(doc.steps).some((c) => c.delay != null || c.length != null || c.at != null);
-    if (timed) {
-      const actions = document.createElement("div");
-      actions.className = "actions";
-      actions.append(actionButton("All auto", "blue", () => {
-        for (const key of Object.keys(doc.steps)) for (const name of ["delay", "length", "at"]) setTiming(doc, key, name, null);
-        rebuild();
-        toast("The opening's timing is all auto again");
-      }));
-      out.push(actions);
-    }
-    return out;
-  }
-
-  /**
-   * Timing dragged on Preview's tracks, for one page: { page, steps: { key: { delay, length } },
-   * layers: [at in seconds] }, null for auto. Checked here, as it comes from another window.
-   */
-  function previewTiming(timing) {
-    if (!timing || typeof timing !== "object") return;
-    const page = site.pages.find((p) => p.file === timing.page);
-    if (!page) return;
-    const ms = (v) => (v == null ? null : Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : undefined);
-    let changed = false;
-    for (const [key, c] of Object.entries(timing.steps && typeof timing.steps === "object" ? timing.steps : {})) {
-      if (!/^(\d+|frame|content)$/.test(key) || !c || typeof c !== "object") continue;
-      for (const name of key === "frame" ? ["length"] : ["delay", "length"]) {
-        if (!(name in c)) continue;
-        const v = ms(c[name]);
-        if (v === undefined || (page.steps?.[key]?.[name] ?? null) === v) continue;
-        setTiming(page, key, name, v);
-        changed = true;
-      }
-      // Back to auto clears a start time from before delays too.
-      if (/^\d+$/.test(key) && c.delay === null && "at" in c && c.at === null && page.steps?.[key]?.at != null) {
-        setTiming(page, key, "at", null);
-        changed = true;
-      }
-    }
-    if (Array.isArray(timing.layers) && Array.isArray(page.layers) && timing.layers.length === page.layers.length) {
-      timing.layers.forEach((at, i) => {
-        const v = Number(at);
-        if (Number.isFinite(v) && v >= 0 && page.layers[i].at !== fromMs(toMs(v))) {
-          page.layers[i].at = fromMs(toMs(v));
-          changed = true;
-        }
-      });
-    }
-    if (!changed) return;
-    page.steps = cleanTiming(page.steps);
-    commit();
-    if (page === doc) renderInspector();
-    toast(page === doc ? "Timing from Preview saved (Ctrl+Z undoes it)" : `Timing from Preview saved to ${page.title || page.file}`);
-  }
-  // In the app, the preview window's timing arrives as an event for this window (desktop: preview_timing).
-  APP?.event?.listen("preview-timing", (e) => { if (e.payload?.to === WIN) previewTiming(e.payload.timing); }).catch(() => {});
-
-  /**
-   * The opening's sounds, one line each: name, start time (milliseconds), Remove.
-   * First the lead sound, the one the opening is timed to (the built-in
-   * power-up, or a page's own file from before this list), starting at 0;
-   * then the sounds layered over it. Add sound under them all, and Add
-   * power-up when the page has no lead sound.
-   */
-  function soundSettings() {
-    doc.layers ||= [];
-    const rebuild = () => { commit(); renderInspector(); };
-    const out = [];
-    const list = document.createElement("div");
-    list.className = "sound-list";
-    const line = (name, at, onRemove, title = name) => {
-      const row = document.createElement("div");
-      row.className = "sound-row";
-      const label = document.createElement("span");
-      label.className = "sound-name";
-      label.textContent = name;
-      label.title = title;
-      const unit = document.createElement("span");
-      unit.className = "sound-unit";
-      unit.textContent = "ms";
-      const remove = actionButton("Remove", "rose", onRemove);
-      remove.setAttribute("aria-label", `Remove ${name}`);
-      row.append(label, at, unit, remove);
-      list.append(row);
-    };
-    const timeInput = (value, name) => {
-      const input = document.createElement("input");
-      input.type = "number";
-      input.min = "0";
-      input.step = "50";
-      input.value = toMs(value);
-      input.setAttribute("aria-label", `${name}: starts at, in milliseconds`);
-      return input;
-    };
-
-    if (doc.sound && (doc.soundFile || playsPowerUp(doc))) {
-      const name = doc.soundFile ? doc.soundFile.slice("sounds/".length) : "Power-up (built in)";
-      const at = timeInput(0, name);
-      at.disabled = true; // the opening is timed from it
-      line(name, at, () => { doc.sound = false; doc.soundFile = ""; rebuild(); }, `${name}: the opening is timed to this sound`);
-    }
-    for (const layer of doc.layers) {
-      const name = layer.sound.slice("sounds/".length);
-      const at = timeInput(layer.at, name);
-      at.addEventListener("change", () => {
-        const v = Number(at.value);
-        layer.at = v >= 0 ? fromMs(v) : 0;
-        at.value = toMs(layer.at);
-        commit();
-      });
-      line(name, at, () => { doc.layers.splice(doc.layers.indexOf(layer), 1); rebuild(); });
-    }
-    if (list.children.length) out.push(list);
-    else {
-      const note = document.createElement("p");
-      note.className = "note";
-      note.textContent = "The opening plays silently.";
-      out.push(note);
-    }
-
-    // Add: LCARS buttons; Add sound opens the file chooser.
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "audio/*,.mp3,.wav,.ogg,.m4a,.flac";
-    input.hidden = true;
-    input.addEventListener("change", async () => {
-      const file = input.files[0];
-      if (!file) return;
-      const src = await imageSrcFor(file, "sounds");
-      attach(src, file);
-      doc.layers.push({ sound: src, at: 0 });
-      rebuild();
-    });
-    const actions = document.createElement("div");
-    actions.className = "actions tight";
-    actions.append(actionButton("Add sound", "orange", () => input.click()));
-    // The power-up belongs to the start screen alone.
-    if (isStartScreen() && !doc.sound) actions.append(actionButton("Add power-up", "blue", () => { doc.sound = true; doc.soundFile = ""; rebuild(); }));
-    actions.append(input);
-    out.push(actions);
+    note.textContent = "Time it, make clips of pieces and add its sounds in the Timeline: View, Timeline (Ctrl+2).";
+    out.push(note, Object.assign(actionButton("Open the Timeline", "orange", () => COMMANDS.view("timeline")), { style: "margin-top: 4px" }));
     return out;
   }
 
@@ -2470,6 +2283,7 @@
     ["H · V", "Flip an elbow"],
     ["Double-click · Enter", "Edit a label on the board"],
     ["Ctrl+Z · Ctrl+Y", "Undo · redo"],
+    ["Ctrl+1 · Ctrl+2", "Build · Timeline (the opening's timing, clips and sounds)"],
     ["Ctrl+S · Ctrl+Shift+S", "Save · save as"],
     ["Ctrl+O · Ctrl+Shift+N", "Open · new window (app)"],
   ];
@@ -3327,9 +3141,14 @@
       else savePage(e.shiftKey);
       return;
     }
+    if (mod && !e.altKey && !e.shiftKey && (e.key === "1" || e.key === "2")) { e.preventDefault(); setView(e.key === "1" ? "build" : "timeline"); return; }
     if (typing) return;
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
+    if (view === "timeline") {
+      if (!mod && !e.altKey && window.PolarisTimeline?.key(e.key, e.shiftKey)) e.preventDefault();
+      return;
+    }
     if (mod && !e.altKey && e.key.toLowerCase() === "v" && clipboard) { e.preventDefault(); pastePiece(); return; }
     if (mod && !e.altKey && e.key.toLowerCase() === "a") { e.preventDefault(); selectAll(); return; }
     if (!selectedPieces().length) return;
@@ -3402,13 +3221,25 @@
     let attrs = ` data-flow="${esc(page.flow)}"`;
     if (page.sound && page.soundFile) attrs += ` data-flow-sound="${esc(url(page.soundFile))}"`;
     else if (playsPowerUp(page)) attrs += " data-flow-sound";
-    // Sounds carry their file names too (a preview's sounds are blob: URLs, which have none).
-    const named = (src) => ({ sound: url(src), name: src.slice("sounds/".length) });
-    const steps = Object.entries(page.steps || {}).map(([n, c]) => [n, { ...c, ...(c.sound ? named(c.sound) : {}) }]);
-    if (steps.length) attrs += ` data-flow-steps="${esc(JSON.stringify(Object.fromEntries(steps)))}"`;
-    const layers = (page.layers || []).map((l) => ({ ...l, ...named(l.sound) }));
+    const { steps, layers } = flowConfig(page, url);
+    if (Object.keys(steps).length) attrs += ` data-flow-steps="${esc(JSON.stringify(steps))}"`;
     if (layers.length) attrs += ` data-flow-layers="${esc(JSON.stringify(layers))}"`;
     return attrs;
+  }
+  /**
+   * The opening's timing as a page carries it (data-flow-steps and data-flow-layers):
+   * the Timeline's own notes (tracks, clip titles) left out. Sounds carry their file
+   * names too (a preview's sounds are blob: URLs, which have none).
+   */
+  function flowConfig(page, url = (src) => src) {
+    const named = (src) => ({ sound: url(src), name: src.slice("sounds/".length) });
+    const steps = {};
+    for (const [n, c] of Object.entries(page.steps || {})) {
+      const { track, soundTrack, title, ...rest } = c;
+      if (Object.keys(rest).length) steps[n] = { ...rest, ...(rest.sound ? named(rest.sound) : {}) };
+    }
+    const layers = (page.layers || []).map(({ track, ...l }) => ({ ...l, ...named(l.sound) }));
+    return { steps, layers };
   }
   /**
    * The sounds a button can make, from lcars/sounds/ (TrekCore's TNG console
@@ -3438,7 +3269,7 @@
   const pieceAttrs = (p) => (p.openStep ? ` data-step="${p.openStep}"` : "") + (p.group ? ` data-group="${esc(p.group)}"` : "") +
     (p.opens ? ` data-opens="${esc(p.opens)}" role="button" tabindex="0" aria-expanded="false"` : "");
 
-  function pageHTML({ preview = false, shapes = null, page = doc, clock = "" } = {}) {
+  function pageHTML({ preview = false, shapes = null, page = doc, clock = "", links = preview } = {}) {
     const lib = (path) => (preview ? libURL(path) : path);
     const pieces = page.pieces.map((p) => {
       const isLink = p.type === "button" && !p.opens && safeHref(p.href);
@@ -3467,7 +3298,7 @@
   <script src="${lib("lcars/pieces.js")}"></script>
   <script src="${lib("lcars/waveform.js")}"></script>
   <script src="${lib("lcars/flow.js")}"></script>
-  <script src="${lib("lcars/trek-padd.js")}"></script>${preview ? PREVIEW_LINKS : ""}
+  <script src="${lib("lcars/trek-padd.js")}"></script>${links ? PREVIEW_LINKS : ""}
 </head>
 <body class="lcars-body">
   ${shapes?.defs ?? ""}${shapes?.glyphs ? glyphScript(shapes.glyphs) : ""}${[...(shapes?.glyphsBy || [])].map(([src, set]) => glyphScript(set, glyphsId(shapes, src))).join("")}
@@ -3829,7 +3660,7 @@ ${pieces}
     const out = document.getElementById("project-name");
     if (!out || !site) return;
     const page = document.createElement("small");
-    page.textContent = `${doc?.file || "index"}.html`;
+    page.textContent = `${doc?.file || "index"}.html${view === "timeline" ? " · Timeline" : ""}`;
     out.replaceChildren(site.name || "Untitled project", page);
   }
   /** The window title: the site's file, with * while there are changes not saved to it. */
@@ -4586,8 +4417,55 @@ ${pieces}
     newWindow: () => APP && appCall("new_window").catch((err) => toast(`Could not open a window: ${err}`)),
     preview,
     export: exportFolder,
+    view: (name) => setView(name),
   };
   for (const b of document.querySelectorAll("[data-cmd]")) b.addEventListener("click", () => COMMANDS[b.dataset.cmd](b.dataset.arg));
+
+  /*
+   * Two views of the page: Build (the board: putting pieces together) and
+   * Timeline (builder/timeline.js: how it comes in, its clips and its sounds).
+   * Preview stays just a preview.
+   */
+  function setView(name) {
+    if (name === view || !window.PolarisTimeline || splashOpen) return;
+    if (editing) finishEdit(true);
+    view = name;
+    document.body.classList.toggle("timeline-on", view === "timeline");
+    window.PolarisTimeline.show(view === "timeline");
+    renderInspector();
+    showProjectName();
+  }
+  window.PolarisTimeline?.init({
+    get doc() { return doc; },
+    commit, undo, redo, toast, renderInspector, section, actionButton, field, setTiming,
+    isStartScreen, playsPowerUp: (page) => playsPowerUp(page),
+    /** The page as the Timeline shows it: a preview on the clock, without the preview's link handling. */
+    html: () => pageHTML({ preview: true, clock: new URL("preview-clock.js", location.href).href, links: false }),
+    /** The opening's timing as the page has it, sounds as the preview plays them. */
+    config: () => flowConfig(doc, (src) => attached.get(src)?.url ?? src),
+    /** A sound list (the project's sounds and your library's), and a choice from it as a project sound file. */
+    soundChoices: (select, current) => beepChoices(select, current),
+    takeSound: (value) => beepFromLibrary(value),
+    /** Ask for a sound file and keep it in the project. */
+    pickSoundFile: () => new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "audio/*,.mp3,.wav,.ogg,.m4a,.flac";
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return resolve(null);
+        const src = await imageSrcFor(file, "sounds");
+        attach(src, file);
+        resolve(src);
+      });
+      input.addEventListener("cancel", () => resolve(null));
+      input.click();
+    }),
+    playSound: (v) => playBeep(v),
+    pieceName: (p) => `${document.querySelector(`.tool[data-type="${p.type}"]`)?.textContent ?? p.type} ${p.id}`,
+    selectInBuild: (ids) => { setView("build"); setPicked(ids); },
+    view: (name) => setView(name),
+  });
 
   /*
    * The menu bar, top left: File, Edit, Arrange and Group, each its own
@@ -4616,6 +4494,10 @@ ${pieces}
       ["Select all", "Ctrl+A", () => selectAll(), { when: () => doc.pieces.length > 0 }],
       ["Select nothing", "Esc", () => select(null), { when: () => selectedPieces().length > 0 }],
       ["Preferences...", "", () => COMMANDS.prefs()],
+    ]],
+    ["View", "dkblue", [
+      ["Build", "Ctrl+1", () => setView("build"), { when: () => view !== "build" }],
+      ["Timeline", "Ctrl+2", () => setView("timeline"), { when: () => view !== "timeline" }],
     ]],
     ["Arrange", "blue", [
       ["Bring forward", "Ctrl+]", () => restack(1), { when: () => !!selected() }],
@@ -4974,7 +4856,6 @@ ${pieces}
 
   window.lcarsBuilder = {
     get doc() { return doc; }, get site() { return site; }, get unsaved() { return unsaved(); }, pageHTML, pageCSS, siteFiles, load, loadSite, select, flip, switchPage, previewPage,
-    previewTiming,
     startEdit: (id) => startEdit(piece(id)),
     colorText, parseLabel, serialize,
   };

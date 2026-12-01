@@ -19,6 +19,7 @@
   <script src="../palette-data.js"></script>
   <script src="vendor/opentype.min.js" defer></script>
   <script src="outline.js" defer></script>
+  <script src="timeline.js" defer></script>
   <script src="builder.js" defer></script>
 </head>
 <body class="builder show-grid">
@@ -53,6 +54,40 @@
 
     <main class="stage" id="stage">
       <div class="lcars-screen"><div class="lcars-board" id="board"></div></div>
+    </main>
+
+    <!-- The Timeline view (View, Timeline; builder/timeline.js): the page at the playhead, its transport, its tracks. -->
+    <main class="timeline" id="timeline" hidden>
+      <div class="tl-stage"><iframe id="tl-page" title="THE PAGE AT THE PLAYHEAD"></iframe></div>
+      <div class="tl-transport" role="toolbar" aria-label="Playback">
+        <div class="group">
+          <button type="button" class="pill lilac" id="tl-restart" title="PLAY FROM THE START (HOME)">⏮ Restart</button>
+          <button type="button" class="pill orange tl-play" id="tl-play" title="PLAY OR PAUSE (SPACE)">▶ Play</button>
+          <button type="button" class="pill rose" id="tl-stop" title="BACK TO THE START, PAUSED">■ Stop</button>
+        </div>
+        <div class="group">
+          <button type="button" class="pill lilac" id="tl-back" title="ONE FRAME BACK (←; SHIFT: 250 MS)">◀ Frame</button>
+          <button type="button" class="pill lilac" id="tl-fwd" title="ONE FRAME ON (→; SHIFT: 250 MS)">Frame ▶</button>
+        </div>
+        <div class="tl-scrub">
+          <input type="range" id="tl-scrub" min="0" max="5000" step="1" value="0" aria-label="Position in the opening, in milliseconds">
+          <span class="tl-time" id="tl-time">0 ms</span>
+        </div>
+        <div class="group tl-speed" role="group" aria-label="Speed">
+          <button type="button" class="pill" data-rate="0.25" aria-pressed="false" title="QUARTER SPEED (SILENT)">¼×</button>
+          <button type="button" class="pill" data-rate="0.5" aria-pressed="false" title="HALF SPEED (SILENT)">½×</button>
+          <button type="button" class="pill" data-rate="1" aria-pressed="true" title="FULL SPEED, WITH SOUND">1×</button>
+          <button type="button" class="pill" id="tl-loop" aria-pressed="false" title="PLAY THE OPENING OVER AND OVER (L)">⟳ Loop</button>
+        </div>
+      </div>
+      <div class="tl-tracks" id="tl-tracks" aria-label="Tracks">
+        <div class="tl-head tl-corner">
+          <button type="button" class="pill blue" id="tl-add-video" title="ANOTHER VIDEO TRACK">+ Video</button>
+          <button type="button" class="pill blue" id="tl-add-audio" title="ANOTHER AUDIO TRACK">+ Audio</button>
+        </div>
+        <div class="tl-head tl-ruler" id="tl-ruler" aria-hidden="true"></div>
+        <div id="tl-rows" style="display: contents"></div>
+      </div>
     </main>
 
     <aside class="inspector" id="inspector" aria-label="Properties"></aside>
