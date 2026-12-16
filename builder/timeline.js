@@ -10,6 +10,8 @@
  *     sounds (the power-up or the page's own sound, sounds of their own, and a
  *     clip's sound). Drag a clip to move it (up and down to another track),
  *     its end to change its length; double-click it for auto timing.
+ *   - the project's sound library (Sounds, Add): a sound dragged from it onto
+ *     an audio track plays there, or + puts it at the playhead
  *   - pieces picked on the page (click, Shift-click) become a clip, or move
  *     to another one, or back out of theirs
  *   - how a clip comes in (its effect; lcars/flow.js comeIn), or each piece
@@ -45,6 +47,7 @@
   const EFFECT_SHORT = { grow: "Grow", wipe: "Wipe", open: "Open", type: "Type", scan: "Scan", fade: "Fade", key: "Key on", flash: "Flash" };
   const SIDES = [["left", "From the left"], ["right", "From the right"], ["top", "From the top"], ["bottom", "From the bottom"]];
 
+  const LIB_OPEN_KEY = "polaris:tl-library-open";
   let api = null;  // from builder.js
   let on = false;  // the view is showing
   const state = {
@@ -66,6 +69,10 @@
     width: 0,
     scrubbing: null,    // the ruler or lane being scrubbed
     wasPlaying: false,
+    adding: false,      // the panel's Add (a sound into the project's library) is open
+    fresh: "",          // the sound just added to the library (marked there)
+    libOpen: (() => { try { return localStorage.getItem(LIB_OPEN_KEY) === "1"; } catch { return false; } })(),
+    addOpen: new Set(), // the groups of your Sounds opened in Add
   };
 
   // The page's clock finds its host here (builder/preview-clock.js).
@@ -240,7 +247,7 @@
     else if (key === "ArrowRight") stepBy(by);
     else if (key === "l" || key === "L") setLoop(!state.loop);
     else if (key === "Delete" || key === "Backspace") removeChosen();
-    else if (key === "Escape") { state.pick = null; state.picked.clear(); paintPicks(); state.dirty = true; api.renderInspector(); }
+    else if (key === "Escape") { state.pick = null; state.picked.clear(); state.adding = false; paintPicks(); state.dirty = true; api.renderInspector(); }
     else return false;
     return true;
   }
@@ -292,11 +299,25 @@
     };
   }
 
+  /**
+   * Every sound stays on the track it shows on: a sound without a track of its own goes on the first
+   * one free (modelOf), so placing or moving another would otherwise shuffle it to another track.
+   */
+  function pinSounds() {
+    const d = api.doc;
+    for (const a of state.model?.audio ?? []) {
+      if (a.lead && !d.steps?.lead?.track) api.setTiming(d, "lead", "track", a.track);
+      else if (a.layer != null && d.layers?.[a.layer] && !d.layers[a.layer].track) d.layers[a.layer].track = a.track;
+      else if (a.stepSound != null && d.steps?.[a.stepSound] && !d.steps[a.stepSound].soundTrack) api.setTiming(d, a.stepSound, "soundTrack", a.track);
+    }
+  }
+
   /** Change a clip: its start (ms on the tracks), its length, its track. Then into the project, for undo. */
   function setClip(c, { start, length, track }) {
     const d = api.doc;
     d.steps ||= {};
     d.layers ||= [];
+    if (c.kind === "audio") pinSounds();
     // Onto a new track: the view keeps it, even once the clip moves off it again.
     if (track !== undefined) d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), [c.kind]: Math.min(MAX_TRACKS, Math.max(d.tracks?.[c.kind] || 1, track)) };
     if (c.kind === "video") {
@@ -390,15 +411,66 @@
     api.commit();
   }
 
-  /** A sound of its own, at the playhead (from your library, the project, or a file). */
-  async function addSound(value) {
-    const src = value === "file" ? await api.pickSoundFile() : await api.takeSound(value);
-    if (!src || !/^sounds\//.test(src)) return;
+  /** A sound of the project's library onto the tracks, as a sound of its own: starting at start ms, on track (none: the first free one). */
+  function placeSound(src, start, track) {
     const d = api.doc;
     d.layers ||= [];
-    d.layers.push({ sound: src, at: Math.round(ready()?.t ?? 0) / 1000 });
+    pinSounds();
+    d.layers.push({ sound: src, at: Math.max(0, Math.round(start)) / 1000, ...(track ? { track } : {}) });
+    if (track) d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), audio: Math.min(MAX_TRACKS, Math.max(d.tracks?.audio || 1, track)) };
     state.pick = `layer-${d.layers.length}`;
     api.commit();
+  }
+
+  /** A sound into the project's library (from a file or your Sounds), opened there to drag onto a track. */
+  function keepSound(src) {
+    if (!src || !/^sounds\//.test(src)) return;
+    api.keepSound(src);
+    state.adding = false;
+    state.fresh = src;
+    setLibOpen(true);
+    api.commit();
+    api.renderInspector();
+    api.toast(`${api.soundTitle(src)} is in the project: drag it onto an audio track, or + puts it at the playhead`);
+  }
+  function setLibOpen(yes) {
+    state.libOpen = yes;
+    try { localStorage.setItem(LIB_OPEN_KEY, yes ? "1" : "0"); } catch { /* storage unavailable */ }
+  }
+
+  /** Dragging a library sound from the panel onto an audio track (or the row past the last: a new one). */
+  function dragSound(e, src, name) {
+    if (e.button !== 0 || e.target.closest("button")) return;
+    e.preventDefault();
+    const x0 = e.clientX, y0 = e.clientY;
+    let ghost = null, lane = null, at = 0;
+    const laneUnder = (ev) => {
+      const lanes = lanesEl()?.getBoundingClientRect(), box = tracksEl.getBoundingClientRect();
+      if (!lanes || ev.clientX < lanes.left || ev.clientX > lanes.right || ev.clientY > box.bottom + 24) return null;
+      return laneAt(ev.clientY, "audio");
+    };
+    const move = (ev) => {
+      if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+      if (!ghost) document.body.append(ghost = el("div", "tl-ghost"));
+      ghost.style.left = `${ev.clientX + 14}px`;
+      ghost.style.top = `${ev.clientY + 10}px`;
+      const now = laneUnder(ev);
+      if (now !== lane) { lane?.classList.remove("drop"); now?.classList.add("drop"); lane = now; }
+      if (lane) at = Math.max(0, Math.round((timeAt(ev, lane) - SOUND_IN) / 10) * 10);
+      ghost.textContent = lane ? `${name} · A${lane.dataset.track}${lane.classList.contains("new") ? " (new)" : ""} · ${at} ms` : name;
+    };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", cancel);
+      ghost?.remove();
+      lane?.classList.remove("drop");
+      if (ghost && lane) placeSound(src, at, Number(lane.dataset.track));
+    };
+    const cancel = () => { lane = null; up(); };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", cancel);
   }
 
   /* ---- drawing the tracks ---- */
@@ -680,70 +752,188 @@
   };
   const note = (text) => el("p", "note", text);
 
+  /** The panel's heading; with close, a Close button beside it (Esc too) back to the page's panel. */
+  function head(box, title, close) {
+    const row = el("div", "tl-panel-head");
+    row.append(el("h2", "", title));
+    if (close) {
+      const b = api.actionButton("Close", "blue", close);
+      b.title = "CLOSE (ESC)";
+      row.append(b);
+    }
+    box.replaceChildren(row);
+  }
+  const closePicks = () => { state.picked.clear(); paintPicks(); api.renderInspector(); };
+
   function inspector(box) {
-    box.replaceChildren(el("h2", "", "Timeline"));
     if (state.picked.size) return pickedPanel(box);
     const c = chosenClip();
     if (c) return clipPanel(box, c);
+    head(box, "Timeline");
     pagePanel(box);
   }
 
   function pagePanel(box) {
     const d = api.doc;
-    const opening = [api.field(d, "flow", "Opening (how the page appears)", ["console", "spread", "none"], { page: true })];
     if (!d.flow || d.flow === "none") {
-      box.append(api.section("Opening", [...opening, note("This page just appears. Choose an opening to time it here.")]));
+      box.append(api.section("Opening", [api.openingPicker(d), note("Choose an opening to time the page here.")]));
       return;
     }
-    box.append(api.section("Opening", opening));
+    box.append(api.section("Opening", [api.openingPicker(d)]));
+    box.append(soundsSection());
+    box.append(clipsSection());
+    box.append(api.section("Tracks", [
+      note("Tracks only organise: anything can overlap anything. Drag a clip past the last track for a new one."),
+      actions(api.actionButton("+ Video track", "blue", () => addTrack("video")), api.actionButton("+ Audio track", "blue", () => addTrack("audio"))),
+    ]));
+    box.append(timingSection());
+    box.append(api.section("Help", [keyList()]));
+  }
 
-    // Sounds: add one at the playhead (your library's, the project's, or a file); the power-up on the start screen.
-    const add = document.createElement("select");
-    api.soundChoices(add, "");
-    add.options[0].text = "Add a sound at the playhead ...";
-    add.options[0].value = "";
-    add.add(new Option("From a file ...", "file"), 1);
-    add.value = "";
-    add.addEventListener("change", () => { const v = add.value; add.value = ""; if (v) addSound(v); });
-    const addWrap = el("label", "field");
-    addWrap.append(el("span", "", "Sounds"), add);
-    const sounds = [addWrap];
-    if (api.isStartScreen() && !d.sound) sounds.push(actions(api.actionButton("Add power-up", "blue", () => { d.sound = true; d.soundFile = ""; api.commit(); })));
-    box.append(api.section("Sounds", sounds));
+  /** Sounds: Add (into the project's library) beside the heading; the library, closed until opened, to drag from. */
+  function soundsSection() {
+    const d = api.doc;
+    const list = api.projectSounds();
+    const tree = document.createElement("details");
+    tree.className = "tl-tree";
+    tree.open = state.libOpen;
+    tree.addEventListener("toggle", () => setLibOpen(tree.open));
+    tree.append(el("summary", "", `Library · ${list.length} sound${list.length === 1 ? "" : "s"}`));
+    const rows = el("div", "tl-tree-body");
+    if (!list.length) rows.append(note("No sounds in the project yet: Add brings one in."));
+    for (const src of list) rows.append(libraryRow(src));
+    tree.append(rows);
+    const body = [tree];
+    if (list.length) body.push(note("Drag a sound onto an audio track, or + puts it at the playhead."));
+    if (api.isStartScreen() && !d.sound) body.push(actions(api.actionButton("Add power-up", "blue", () => { d.sound = true; d.soundFile = ""; api.commit(); })));
+    const sec = api.section("Sounds", body);
+    // Add, beside the heading: opens (or closes) the choice of where the sound comes from, at the top.
+    const add = api.actionButton("Add", "orange", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.adding = !state.adding;
+      sec.open = true;
+      sec.querySelector(".tl-adder")?.remove();
+      if (state.adding) sec.querySelector(".section-body").prepend(adder());
+      add.textContent = state.adding ? "Cancel" : "Add";
+    });
+    add.classList.add("tl-sum-btn");
+    if (state.adding) {
+      add.textContent = "Cancel";
+      sec.open = true;
+      sec.querySelector(".section-body").prepend(adder());
+    }
+    sec.querySelector("summary").append(add);
+    return sec;
+  }
 
-    // Clips: what they are, and each to choose.
+  /** A sound of the project's library: its name (drag it onto a track), play, + at the playhead, and out (if no page uses it). */
+  function libraryRow(src) {
+    const name = api.soundTitle(src);
+    const row = el("div", `tl-sound${src === state.fresh ? " fresh" : ""}`);
+    row.title = "DRAG ONTO AN AUDIO TRACK";
+    row.append(el("span", "nm", name));
+    const mini = (text, title, fn) => {
+      const b = el("button", "tl-mini", text);
+      b.type = "button";
+      b.title = title;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    row.append(
+      mini("▶", "PLAY IT", () => api.playSound(src)),
+      mini("+", "PUT IT AT THE PLAYHEAD", () => placeSound(src, ready()?.t ?? 0)),
+    );
+    if (!api.soundInUse(src)) row.append(mini("×", "TAKE IT OUT OF THE PROJECT", () => { api.dropSound(src); api.commit(); api.renderInspector(); }));
+    row.addEventListener("pointerdown", (e) => dragSound(e, src, name));
+    return row;
+  }
+
+  /** Where a new sound comes from: a file, or your Sounds (Preferences), by folder. */
+  function adder() {
+    const box = el("div", "tl-adder");
+    box.append(actions(api.actionButton("From a file ...", "blue", async () => keepSound(await api.pickSoundFile()))));
+    const lib = api.librarySounds();
+    if (!lib.length) {
+      box.append(note("Your Sounds are empty: Edit, Preferences, Sounds brings in sound effects and voice clips of your own."));
+      return box;
+    }
+    box.append(note("Or from your Sounds (click one to add it):"));
+    const pick = (s) => {
+      const row = el("div", "tl-sound pickable");
+      row.title = "ADD IT TO THE PROJECT";
+      row.append(el("span", "nm", s.name));
+      const play = el("button", "tl-mini", "▶");
+      play.type = "button";
+      play.title = "PLAY IT";
+      play.addEventListener("click", (e) => { e.stopPropagation(); s.url().then((u) => u && window.TrekPadd?.audition?.(u)).catch(() => {}); });
+      row.append(play);
+      row.addEventListener("click", async () => keepSound(await api.takeSound(s.value)));
+      return row;
+    };
+    for (const s of lib.filter((x) => !x.group).sort((a, b) => a.name.localeCompare(b.name))) box.append(pick(s));
+    for (const g of [...new Set(lib.map((s) => s.group).filter(Boolean))].sort()) {
+      const tree = document.createElement("details");
+      tree.className = "tl-tree";
+      tree.open = state.addOpen.has(g);
+      tree.addEventListener("toggle", () => (tree.open ? state.addOpen.add(g) : state.addOpen.delete(g)));
+      tree.append(el("summary", "", api.groupLabel(g)));
+      const rows = el("div", "tl-tree-body");
+      for (const s of lib.filter((x) => x.group === g).sort((a, b) => a.name.localeCompare(b.name))) rows.append(pick(s));
+      tree.append(rows);
+      box.append(tree);
+    }
+    return box;
+  }
+
+  /** Clips: what each is (Frame and Content: the pieces in no clip of yours), to choose. */
+  function clipsSection() {
     const clips = state.model?.video ?? [];
     const list = el("div", "tl-cliplist");
     for (const c of clips) {
-      const b = api.actionButton(`${c.label} · ${piecesOf(c.key).length}`, c.step ? "lilac" : "orange", () => choose(c.id));
-      list.append(b);
+      const kind = c.key === "frame" || c.key === "content" ? c.key : "step";
+      const n = piecesOf(c.key).length;
+      const row = el("button", "tl-cliprow");
+      row.type = "button";
+      const text = el("span", "tx");
+      text.append(
+        el("b", "", `${c.label} · ${n} piece${n === 1 ? "" : "s"}`),
+        el("small", "", kind === "frame" ? "Bars, elbows, buttons and gauges in no clip of yours: drawn first, in the opening's style"
+          : kind === "content" ? "Words, pictures and the rest in no clip of yours: they come in once the frame stands"
+            : `${c.effect ? `Comes in: ${EFFECT_SHORT[c.effect]}` : "Each piece its own way"} · ${c.own ? "timed" : "auto"}`),
+      );
+      row.append(el("i", `sw ${kind}`), text);
+      row.addEventListener("click", () => choose(c.id));
+      list.append(row);
     }
-    box.append(api.section("Clips", [
-      note("Click pieces on the page to pick them (Shift-click for more), then make them a clip: they come in together, when you put it. " +
-        "Pieces in no clip come in with the frame or the content."),
-      list,
-    ]));
+    return api.section("Clips", [
+      note("Every piece comes in as part of a clip. Frame and Content hold the pieces you haven't put in a clip of your own: " +
+        "pick pieces on the page (Shift-click for more) to make one."),
+      clips.length ? list : note("Loading ..."),
+    ]);
+  }
 
-    const tracks = actions(
-      api.actionButton("+ Video track", "blue", () => addTrack("video")),
-      api.actionButton("+ Audio track", "blue", () => addTrack("audio")),
-    );
+  /** Timing: what auto is, and putting every clip back to it. */
+  function timingSection() {
+    const d = api.doc;
     const timed = Object.values(d.steps || {}).some((c) => c.start != null || c.length != null || c.delay != null || c.at != null);
-    if (timed) {
-      tracks.append(api.actionButton("All auto", "rose", () => {
-        for (const key of Object.keys(d.steps)) for (const name of ["start", "length", "delay", "at"]) api.setTiming(d, key, name, null);
-        api.commit();
-        api.toast("The opening's timing is all auto again");
-      }));
-    }
-    box.append(api.section("Tracks", [tracks]));
-    box.append(api.section("Help", [keyList()]));
+    const reset = api.actionButton("Reset all timing", "rose", () => {
+      for (const key of Object.keys(d.steps || {})) for (const name of ["start", "length", "delay", "at"]) api.setTiming(d, key, name, null);
+      api.commit();
+      api.toast("Every clip is on auto timing again");
+    });
+    reset.disabled = !timed;
+    return api.section("Timing", [
+      note("Auto timing: the frame draws first, then the content, then each clip in turn, sharing the time to the end of the sound. " +
+        "A clip you drag, or give a start or length, keeps its own time (outlined in white); double-click it for auto again."),
+      note(timed ? "Reset all timing puts every clip back to auto (their effects and sounds stay)." : "Everything is on auto timing now."),
+      actions(reset),
+    ]);
   }
 
   function clipPanel(box, c) {
     const d = api.doc;
-    box.querySelector("h2").textContent = c.label;
-    const back = actions(api.actionButton("All clips", "blue", () => choose(null)));
+    head(box, c.label, () => choose(null));
     if (c.kind === "video") {
       const own = d.steps?.[c.key] || {};
       const fields = [];
@@ -766,7 +956,7 @@
       fields.push(row, trackBox(c));
       const pieces = piecesOf(c.key);
       fields.push(note(`${pieces.length} piece${pieces.length === 1 ? "" : "s"}` + (c.step ? "" : `: those in no clip${c.key === "frame" ? " drawn as the frame (bars, elbows, buttons ...)" : " that aren't the frame (words, pictures ...)"}`)));
-      if (c.key === "frame") fields.push(note("The frame draws in the page's Opening style (All clips, then Opening)."));
+      if (c.key === "frame") fields.push(note("The frame draws in the page's Opening style (Close, then Opening)."));
       else fields.push(...effectFields(c));
       if (c.step) {
         const sound = document.createElement("select");
@@ -785,10 +975,10 @@
       const buttons = actions(
         api.actionButton("Play it", "blue", () => seek(Math.max(0, c.start - 300), true)),
         api.actionButton("Pick its pieces", "orange", () => { state.picked = new Set(pieces.map((p) => p.id)); state.pick = null; paintPicks(); api.renderInspector(); }),
-        api.actionButton("Auto timing", "blue", () => autoClip(c)),
+        api.actionButton("Reset to auto", "blue", () => autoClip(c)),
       );
       if (c.step) buttons.append(api.actionButton("Ungroup", "rose", () => removeClip(c)));
-      box.append(api.section("Clip", [...fields, buttons, back]));
+      box.append(api.section("Clip", [...fields, buttons]));
       return;
     }
     // A sound.
@@ -805,13 +995,13 @@
     fields.push(trackBox(c));
     const buttons = actions(api.actionButton("Remove", "rose", () => removeClip(c)));
     if (c.lead) buttons.prepend(api.actionButton("From the start", "blue", () => autoClip(c)));
-    box.append(api.section("Sound", [...fields, buttons, back]));
+    box.append(api.section("Sound", [...fields, buttons]));
   }
 
   function pickedPanel(box) {
     const d = api.doc;
     const pieces = d.pieces.filter((p) => state.picked.has(p.id));
-    box.querySelector("h2").textContent = `${pieces.length} piece${pieces.length === 1 ? "" : "s"} picked`;
+    head(box, `${pieces.length} piece${pieces.length === 1 ? "" : "s"} picked`, closePicks);
     const names = note(pieces.slice(0, 8).map((p) => api.pieceName(p)).join(" · ") + (pieces.length > 8 ? ` · and ${pieces.length - 8} more` : ""));
     const clips = (state.model?.video ?? []).filter((c) => c.step);
     const nodes = [names, actions(api.actionButton("Make a clip", "orange", () => makeClip(state.picked)))];
@@ -828,7 +1018,6 @@
     if (pieces.some((p) => p.openStep)) out.append(api.actionButton("Out of their clip", "rose", () => moveToClip(state.picked, null)));
     out.append(
       api.actionButton("Edit in Build", "blue", () => api.selectInBuild([...state.picked])),
-      api.actionButton("Pick nothing", "blue", () => { state.picked.clear(); paintPicks(); api.renderInspector(); }),
     );
     nodes.push(out);
     box.append(api.section("Pieces", nodes));
@@ -843,9 +1032,10 @@
       ["Click · Shift-click on the page", "Pick a piece · add or take one out"],
       ["Drag a clip", "Move it (up, down: another track; past the last: a new one)"],
       ["Drag its end", "Its length"],
-      ["Double-click a clip", "Auto timing"],
+      ["Double-click a clip", "Back to auto timing"],
       ["Alt · Shift while dragging", "Don't snap · 1 ms steps"],
-      ["Del · Esc", "Ungroup or remove · choose nothing"],
+      ["Del", "Ungroup the chosen clip, or remove the chosen sound"],
+      ["Esc", "Close (back to the page's panel)"],
       ["Ctrl+Z · Ctrl+Y", "Undo · redo"],
       ["Ctrl+1 · Ctrl+2", "Build · Timeline"],
     ]) list.append(el("dt", "", k), el("dd", "", what));

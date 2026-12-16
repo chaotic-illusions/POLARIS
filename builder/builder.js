@@ -957,6 +957,8 @@
     const used = pages.map((p) => parseInt(String(p.pid || "").slice(1), 10) || 0);
     site = {
       version: SITE_VERSION, name: typeof d.name === "string" ? d.name : "", pages,
+      // Sounds added to the project's library (the Timeline's Sounds), kept even before a page uses them.
+      library: [...new Set((Array.isArray(d.library) ? d.library : []).filter(isSoundSrc))],
       current: Math.min(Math.max(0, d.current | 0), pages.length - 1),
       nextPage: Math.max(d.nextPage || 1, ...used.map((n) => n + 1)),
     };
@@ -2233,8 +2235,58 @@
    * and the clips), their timing and the opening's sounds are in the Timeline
    * view (builder/timeline.js).
    */
+  /**
+   * How a page appears, as tiles with a picture each (None, Console, Spread) and
+   * the chosen (or pointed-at) one described under them. More styles: another tile.
+   */
+  const OPENINGS = [
+    ["none", "None", "The page just appears.",
+      '<circle cx="32" cy="20" r="14" class="op-no"/><line x1="22.1" y1="10.1" x2="41.9" y2="29.9" class="op-no"/>'],
+    ["console", "Console", "Rails slide apart from the middle, the frame grows out of its elbows, then the content comes in.",
+      '<path class="op-a" d="M6 15V10Q6 4 12 4H58V9H19Q16 9 16 12V15Z"/><path class="op-b" d="M6 25V30Q6 36 12 36H58V31H19Q16 31 16 28V25Z"/>' +
+      '<rect class="op-c" x="6" y="17" width="10" height="6" rx="1"/><path class="op-arrow" d="M37 17V12M34 14.5L37 11.5L40 14.5M37 23V28M34 25.5L37 28.5L40 25.5"/>'],
+    ["spread", "Spread", "Colour floods out from the top left, across the frame, then the content comes in.",
+      '<rect class="op-a" x="6" y="4" width="22" height="7" rx="3.5"/><rect class="op-a" x="31" y="4" width="13" height="7" rx="3.5"/><rect class="op-off" x="47" y="4" width="11" height="7" rx="3.5"/>' +
+      '<rect class="op-a" x="6" y="14" width="13" height="10" rx="3"/><rect class="op-b" x="22" y="14" width="19" height="10" rx="3"/><rect class="op-off" x="44" y="14" width="14" height="10" rx="3"/>' +
+      '<rect class="op-b" x="6" y="27" width="17" height="9" rx="3"/><rect class="op-off" x="26" y="27" width="32" height="9" rx="3"/>'],
+  ];
+  function openingPicker(page = doc) {
+    const wrap = document.createElement("div");
+    wrap.className = "opening-pick";
+    const tiles = document.createElement("div");
+    tiles.className = "op-tiles";
+    tiles.setAttribute("role", "radiogroup");
+    tiles.setAttribute("aria-label", "Opening");
+    const about = document.createElement("p");
+    about.className = "note op-about";
+    const current = OPENINGS.some(([v]) => v === page.flow) ? page.flow : "none";
+    const describe = (v) => { about.textContent = OPENINGS.find(([x]) => x === v)[2]; };
+    for (const [value, name, text, art] of OPENINGS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "op-tile";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", String(value === current));
+      b.title = `${name}: ${text}`.toUpperCase();
+      b.innerHTML = `<svg viewBox="0 0 64 40" aria-hidden="true">${art}</svg><b></b>`;
+      b.querySelector("b").textContent = name;
+      b.addEventListener("click", () => {
+        if (page.flow === value) return;
+        page.flow = value;
+        commit();
+        renderInspector();
+      });
+      b.addEventListener("pointerenter", () => describe(value));
+      b.addEventListener("pointerleave", () => describe(current));
+      tiles.append(b);
+    }
+    describe(current);
+    wrap.append(tiles, about);
+    return wrap;
+  }
+
   function openingSettings() {
-    const out = [field(doc, "flow", "Opening (how the page appears)", ["console", "spread", "none"], { page: true })];
+    const out = [openingPicker(doc)];
     const note = document.createElement("p");
     note.className = "note";
     note.textContent = "Time it, make clips of pieces and add its sounds in the Timeline: View, Timeline (Ctrl+2).";
@@ -3723,9 +3775,12 @@ ${pieces}
     if (isFontSrc(src)) registerFont(fontFamily(src), file).then(() => renderAll());
   }
 
-  /** The files (images/name, sounds/name) the site uses and the builder has: pictures, and openings' sounds. */
-  function usedFiles() {
-    const used = new Set();
+  /**
+   * The files (images/name, sounds/name) the site uses and the builder has: pictures, openings' sounds,
+   * and (unless library is false) the sounds in the project's library.
+   */
+  function usedFiles(library = true) {
+    const used = new Set(library ? site.library || [] : []);
     for (const page of site.pages) {
       for (const p of page.pieces) {
         if (p.src) used.add(p.src);
@@ -3737,6 +3792,16 @@ ${pieces}
       for (const l of page.layers || []) used.add(l.sound);
     }
     return [...used].filter((src) => attached.has(src));
+  }
+
+  /** The project's sounds: its library and every sound a page uses, by name. */
+  function projectSounds() {
+    return usedFiles().filter(isSoundSrc).sort((a, b) => byText(soundTitle(a), soundTitle(b)));
+  }
+  /** A project sound's name: the name it has in your library, if it came from there, or its file's. */
+  function soundTitle(src) {
+    const file = src.slice("sounds/".length).toLowerCase();
+    return soundLib.list.find((s) => baseName(s.path).toLowerCase() === file)?.name || soundName(src);
   }
 
   /**
@@ -4472,6 +4537,16 @@ ${pieces}
       input.click();
     }),
     playSound: (v) => playBeep(v),
+    openingPicker: (page) => openingPicker(page),
+    /** Your sound library (Preferences, Sounds): { name, group, value ("lib:..."), url() }. */
+    librarySounds: () => allSounds().filter((s) => String(s.value).startsWith("lib:")),
+    groupLabel: (group) => groupLabel(group),
+    /** The project's library: its sounds, a sound's name, whether a page uses it; add one, take one out. */
+    projectSounds: () => projectSounds(),
+    soundTitle: (src) => soundTitle(src),
+    soundInUse: (src) => usedFiles(false).includes(src),
+    keepSound: (src) => { site.library ||= []; if (!site.library.includes(src)) site.library.push(src); },
+    dropSound: (src) => { site.library = (site.library || []).filter((s) => s !== src); },
     pieceName: (p) => `${document.querySelector(`.tool[data-type="${p.type}"]`)?.textContent ?? p.type} ${p.id}`,
     selectInBuild: (ids) => { setView("build"); setPicked(ids); },
     view: (name) => setView(name),
@@ -4865,7 +4940,7 @@ ${pieces}
   document.fonts?.ready.then(refit);
 
   window.lcarsBuilder = {
-    get doc() { return doc; }, get site() { return site; }, get unsaved() { return unsaved(); }, pageHTML, pageCSS, siteFiles, load, loadSite, select, flip, switchPage, previewPage,
+    get doc() { return doc; }, get site() { return site; }, get unsaved() { return unsaved(); }, pageHTML, pageCSS, siteFiles, load, loadSite, openText, select, flip, switchPage, previewPage,
     startEdit: (id) => startEdit(piece(id)),
     colorText, parseLabel, serialize,
   };
