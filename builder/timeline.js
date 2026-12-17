@@ -49,8 +49,10 @@
   ];
   const EFFECT_SHORT = { grow: "Grow", wipe: "Wipe", open: "Open", type: "Type", scan: "Scan", fade: "Fade", key: "Key on", flash: "Flash" };
   const SIDES = [["left", "From the left"], ["right", "From the right"], ["top", "From the top"], ["bottom", "From the bottom"]];
-  /** Row by row, column by column (lcars/flow.js waves): pieces in a row (or column) come in together. */
-  const DIRECTIONS = [["down", "Row by row, top down"], ["up", "Row by row, bottom up"], ["right", "Column by column, left to right"], ["left", "Column by column, right to left"]];
+  /** The set as a whole, from one side (lcars/flow.js waves): pieces level with each other come in together. */
+  const DIRECTIONS = [["down", "Top down"], ["up", "Bottom up"], ["right", "Left to right"], ["left", "Right to left"]];
+  /** How far out of order (lcars/flow.js startShares). */
+  const SCATTER = [["", "Exactly"], ["some", "A little"], ["lots", "Scattered"]];
   const YOURS_OPEN_KEY = "polaris:tl-yours-open";
 
   let api = null;  // from builder.js
@@ -765,17 +767,28 @@
       if (v !== "wipe") api.setTiming(d, c.key, "from", null);
       // Each its own way keeps a direction (a set's), not "all together" (that's how it comes in anyway).
       if (!v && (own.order === "together" || !c.step)) api.setTiming(d, c.key, "order", null);
+      if (!v && !c.step) api.setTiming(d, c.key, "scatter", null);
       api.commit();
     })];
+    const scatter = () => pickBox("Out of order", SCATTER, own.scatter || "", (v) => set("scatter", v || null));
     if (own.effect) {
       if (own.effect === "wipe") out.push(pickBox("Side", SIDES, own.from || "left", (v) => set("from", v === "left" ? null : v)));
-      out.push(pickBox("Its pieces", [["", "One after another"], ...DIRECTIONS, ["together", "All together"]], own.order || "", (v) => set("order", v || null)));
+      const row = el("div", "timing-row");
+      row.append(pickBox("Its pieces", [["", "One after another"], ...DIRECTIONS, ["together", "All together"]], own.order || "", (v) => set("order", v || null)), scatter());
+      out.push(row);
     } else {
       out.push(note(c.key === "content" ? "Words type, pictures scan in, words on the frame key on."
         : "Bars, buttons and gauges grow along, then their words key on; words type, pictures scan in."));
-      if (c.step) out.push(pickBox("Its pieces", [["", "All at once"], ...DIRECTIONS], own.order || "", (v) => set("order", v || null)));
+      if (c.step) {
+        const row = el("div", "timing-row");
+        row.append(pickBox("Its pieces", [["", "All at once"], ...DIRECTIONS], own.order || "", (v) => set("order", v || null)), scatter());
+        out.push(row);
+      }
     }
-    if (own.order && own.order !== "together") out.push(note("A row (or column) at a time, each taking half the set's length: give the set more length to slow it down."));
+    if (DIRECTIONS.some(([v]) => v === own.order) || own.scatter) {
+      out.push(note("The set as a whole: pieces level with each other come in together, each taking half the set's length; out of order, " +
+        "each a little earlier or later than its place (the same every time). Give the set more length to slow it down."));
+    }
     return out;
   }
   const actions = (...buttons) => {

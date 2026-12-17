@@ -871,6 +871,8 @@
   const WIPE_SIDES = ["left", "right", "top", "bottom"];
   /** How a set's pieces take turns, besides one after another: all together, or row by row / column by column (lcars/flow.js waves). */
   const CLIP_ORDERS = ["together", "down", "up", "right", "left"];
+  /** How far out of order a set's pieces come: a little, or scattered (lcars/flow.js startShares). */
+  const CLIP_SCATTER = ["some", "lots"];
   function cleanTiming(steps) {
     const out = {};
     const ms = (v) => (v === "" || v == null ? -1 : Math.round(finite(v, -1)));
@@ -890,7 +892,11 @@
           effect: c.effect,
           ...(c.effect === "wipe" && WIPE_SIDES.includes(c.from) && c.from !== "left" ? { from: c.from } : {}),
           ...(CLIP_ORDERS.includes(c.order) ? { order: c.order } : {}),
-        } : step && CLIP_ORDERS.includes(c.order) && c.order !== "together" ? { order: c.order } : {}),
+          ...(CLIP_SCATTER.includes(c.scatter) ? { scatter: c.scatter } : {}),
+        } : step ? {
+          ...(CLIP_ORDERS.includes(c.order) && c.order !== "together" ? { order: c.order } : {}),
+          ...(CLIP_SCATTER.includes(c.scatter) ? { scatter: c.scatter } : {}),
+        } : {}),
         ...(track(c.track) ? { track: track(c.track) } : {}),
         ...(step && track(c.soundTrack) ? { soundTrack: track(c.soundTrack) } : {}),
       };

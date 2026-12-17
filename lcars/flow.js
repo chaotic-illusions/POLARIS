@@ -681,7 +681,8 @@
    * part before, and a step's "at" in seconds); anything left out is auto. The
    * content and each step may say how they come in: effect (EFFECTS), from (a
    * wipe's side) and order ("turn": one after another, "together", or by
-   * rows or columns: "down", "up", "right", "left"; see waves()).
+   * rows or columns: "down", "up", "right", "left"; see waves()), and how
+   * far out of order its pieces come ("scatter": "some", "lots"; startShares()).
    */
   function stepConfig(root, opts) {
     let conf = opts.steps;
@@ -692,7 +693,7 @@
       if (!/^(\d+|frame|content|lead)$/.test(n) || !c || typeof c !== "object") continue;
       out[n] = { start: num(c.start), at: num(c.at), delay: num(c.delay), length: num(c.length), sound: typeof c.sound === "string" ? c.sound : "",
         name: typeof c.name === "string" ? c.name : "",
-        effect: EFFECTS.includes(c.effect) ? c.effect : "", from: c.from in WIPE_FROM ? c.from : "left", order: ORDERS.includes(c.order) ? c.order : "turn" };
+        effect: EFFECTS.includes(c.effect) ? c.effect : "", from: c.from in WIPE_FROM ? c.from : "left", order: ORDERS.includes(c.order) ? c.order : "turn", scatter: c.scatter in SCATTER ? c.scatter : "" };
     }
     return out;
   }
@@ -732,6 +733,34 @@
       wave.set(x, n);
     }
     return { of: (x) => wave.get(x), count: n + 1 };
+  }
+  /** How far out of order (scatter): each piece up to this share of the time earlier or later. */
+  const SCATTER = { some: 0.12, lots: 0.3 };
+  /** 0 to 1 from text: the same for the same piece every time (a page plays the same for every visitor). */
+  const hash01 = (text) => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return ((h >>> 0) % 10007) / 10007;
+  };
+  /**
+   * When each piece starts, as a share (0 to 1) of the time before the last
+   * one starts: its wave's place (waves()), moved earlier or later by its own
+   * amount with scatter (all together and scattered: anywhere early on). The
+   * overall order still shows: top down stays top down, loosely. salt: the
+   * set's number, so the same piece in another set moves differently.
+   * Returns { of(item), spread } (spread: not all at once).
+   */
+  function startShares(list, order, scatter, salt) {
+    const w = waves(list, order);
+    const amount = SCATTER[scatter] || 0;
+    const share = new Map();
+    list.forEach((x, i) => {
+      let v = w.count < 2 ? 0 : w.of(x) / (w.count - 1);
+      const j = hash01(`${salt}:${x.el.id || i}`);
+      if (amount) v = w.count < 2 ? j * amount * 2 : v + (j - 0.5) * 2 * amount;
+      share.set(x, clamp(v, 0, 1));
+    });
+    return { of: (x) => share.get(x), spread: w.count >= 2 || amount > 0 };
   }
   const WIPE_FROM = {
     left: "inset(-2px 100% -2px -2px)", right: "inset(-2px -2px -2px 100%)",
@@ -808,7 +837,7 @@
       const span = contentLen ?? (nums.length ? budget(autoAt) : p.timed ? phase : AUTO.lastStep);
       const byColor = page.labels.filter((l) => l.by === "color");
       contentEnd = Math.max(
-        comeIn([...page.labels.filter((l) => l.by !== "color").map((l) => ({ el: l.el })), ...page.content], run, parts.content, span, at),
+        comeIn([...page.labels.filter((l) => l.by !== "color").map((l) => ({ el: l.el })), ...page.content], run, parts.content, span, at, "content"),
         byColor.length ? populate({ labels: byColor, content: [] }, run, span, at, span) : at);
     } else {
       contentEnd = contentLen != null ? populate(page, run, contentLen, at, contentLen)
@@ -818,18 +847,25 @@
     const stepEnds = nums.map((n, i) => {
       const items = page.stepped.filter((s) => s.step === n);
       const span = parts[n]?.length ?? budget(base[i]);
+      const { order, scatter } = parts[n] || {};
       if (!parts[n]?.effect) {
-        // Each piece its own way, all at once; or row by row, column by column (each wave half the span).
-        if (!DIRECTIONS.includes(parts[n]?.order)) return revealStep(items, run, span, starts[i]);
-        const list = items.map((s) => ({ s, r: s.el.getBoundingClientRect() }));
-        const w = waves(list, parts[n].order);
-        const each = w.count < 2 ? span : Math.max(150, span * 0.5), gap = w.count < 2 ? 0 : (span - each) / (w.count - 1);
+        // Each piece its own way, all at once; or top down (and so on: a row, a column at a time, each taking
+        // half the span), and out of order (scatter): those starting together come in together.
+        if (!DIRECTIONS.includes(order) && !scatter) return revealStep(items, run, span, starts[i]);
+        const list = items.map((s) => ({ s, el: s.el, r: s.el.getBoundingClientRect() }));
+        const st = startShares(list, DIRECTIONS.includes(order) ? order : "together", scatter, n);
+        const each = st.spread ? Math.max(150, span * 0.5) : span;
+        const at = new Map();
+        for (const x of list) {
+          const t = starts[i] + st.of(x) * (span - each);
+          at.set(t, [...(at.get(t) || []), x.s]);
+        }
         let end = starts[i];
-        for (let k = 0; k < w.count; k++) end = Math.max(end, revealStep(list.filter((x) => w.of(x) === k).map((x) => x.s), run, each, starts[i] + k * gap));
+        for (const [t, group] of at) end = Math.max(end, revealStep(group, run, each, t));
         return end;
       }
       for (const s of items) for (const l of s.labels) l.style.visibility = ""; // its words come with it
-      return comeIn(items.map((s) => ({ el: s.el, how: s.role })), run, parts[n], span, starts[i]);
+      return comeIn(items.map((s) => ({ el: s.el, how: s.role })), run, parts[n], span, starts[i], n);
     });
     frame(p, 0);
 
@@ -908,18 +944,16 @@
    * together, each the whole span. items: { el, how }
    * (a PADD starts on its cue, as well). Returns when it's done (ms from now).
    */
-  function comeIn(items, run, fx, span, at) {
+  function comeIn(items, run, fx, span, at, salt = "") {
     const list = items.map((x) => ({ ...x, r: x.el.getBoundingClientRect() }))
       .sort((a, b) => Math.round(a.r.top / 12) - Math.round(b.r.top / 12) || a.r.left - b.r.left);
-    const w = waves(list, fx.order);
+    const st = startShares(list, fx.order, fx.scatter, salt);
     const len = Math.max(100, span);
-    const together = w.count < 2;
-    const each = together ? len : Math.max(100, len * 0.5);
-    const gap = together ? 0 : (len - each) / (w.count - 1);
+    const each = st.spread ? Math.max(100, len * 0.5) : len;
     let done = at;
     list.forEach((x) => {
       const { el, how, r } = x;
-      const delay = at + w.of(x) * gap, opts = { duration: each, delay, fill: "backwards" };
+      const delay = at + st.of(x) * (len - each), opts = { duration: each, delay, fill: "backwards" };
       const wide = r.width >= r.height;
       const clip = (from, easing = "linear") => run.anims.push(el.animate([{ clipPath: from }, { clipPath: "inset(-2px)" }], { ...opts, easing }));
       if (how === "padd") {
