@@ -19,7 +19,7 @@
  *     to another one, or back out of theirs; a set's line in Asset Sets
  *     opens to what's in it and how it comes in (its effect; lcars/flow.js
  *     comeIn), or each piece its own way
- *   - a new track: drag a clip past the outermost track of its kind, onto the
+ *   - a new track: drag a clip below the last track of its kind, onto the
  *     row waiting there (or + Video, + Audio)
  *
  * Every change goes to the project (builder.js commit), so Ctrl+Z undoes it,
@@ -582,7 +582,7 @@
       names.append(name);
       lanes.append(lane);
     };
-    // Past the outermost track of each kind, a row for a new one: drop a clip there (or click its name).
+    // After the last track of each kind, a row for a new one: drop a clip there (or click its name).
     const spare = (kind, n) => {
       if (n > MAX_TRACKS) return;
       const name = el("button", `tl-name new ${kind}`, `+ ${kind === "video" ? "V" : "A"}${n}`);
@@ -597,8 +597,9 @@
     };
     names.append(el("div", "tl-group", "Video"));
     lanes.append(el("div", "tl-group"));
+    // Both kinds read top down: V1, V2 ... then A1, A2 ..., each with its new track last.
+    for (let n = 1; n <= m.videoTracks; n++) row("video", n, m.video.filter((c) => c.track === n));
     spare("video", m.videoTracks + 1);
-    for (let n = m.videoTracks; n >= 1; n--) row("video", n, m.video.filter((c) => c.track === n));
     names.append(el("div", "tl-group", "Audio"));
     lanes.append(el("div", "tl-group"));
     for (let n = 1; n <= m.audioTracks; n++) row("audio", n, m.audio.filter((c) => c.track === n));
@@ -617,15 +618,15 @@
     return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * state.span;
   };
   const clipById = (id) => state.model && [...state.model.video, ...state.model.audio].find((c) => c.id === id);
-  /** The lane of a kind under y; past the outermost one (above the video tracks, below the audio), that one. */
+  /** The lane of a kind under y; above the first, the first; below the last (the row for a new track), that one. */
   function laneAt(y, kind) {
     const all = [...rowsEl.querySelectorAll(`.tl-lane[data-kind="${kind}"]`)];
     for (const lane of all) {
       const r = lane.getBoundingClientRect();
       if (y >= r.top && y < r.bottom) return lane;
     }
-    if (kind === "video" && all.length && y < all[0].getBoundingClientRect().top) return all[0];
-    if (kind === "audio" && all.length && y >= all.at(-1).getBoundingClientRect().bottom) return all.at(-1);
+    if (all.length && y < all[0].getBoundingClientRect().top) return all[0];
+    if (all.length && y >= all.at(-1).getBoundingClientRect().bottom) return all.at(-1);
     return null;
   }
 
