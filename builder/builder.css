@@ -505,6 +505,22 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
   background: #2a2a40; color: var(--peach); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer;
 }
 .tl-mini.wide { width: auto; padding: 0 8px; }
+/* Your Sounds, under the project's: a folder (your folders inside), its arrow turning down when opened. */
+.tl-tree { margin: 6px 0 2px; }
+.tl-tree > summary {
+  display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; list-style: none;
+  color: var(--dkblue); font-size: 16px; letter-spacing: 0.04em;
+}
+.tl-tree > summary::-webkit-details-marker { display: none; }
+.tl-tree > summary::before {
+  content: ""; flex: none; width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 7px;
+  border-color: transparent transparent transparent currentColor; transition: transform 0.12s;
+}
+.tl-tree[open] > summary::before { transform: rotate(90deg); }
+.tl-tree > summary:hover { color: #fff; }
+.tl-tree-body { padding-left: 14px; }
+.tl-sound.mine { background: transparent; border: 1px dashed #2a2a40; color: #ccc; }
+.tl-sound.mine:hover { background: #15151f; }
 .tl-mini:hover { background: var(--blue); color: #000; }
 .tl-mini[aria-pressed="true"] { background: var(--lilac); color: #000; }
 .tl-ghost {

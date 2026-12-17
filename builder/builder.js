@@ -869,6 +869,8 @@
    */
   const CLIP_EFFECTS = ["grow", "wipe", "open", "type", "scan", "fade", "key", "flash"];
   const WIPE_SIDES = ["left", "right", "top", "bottom"];
+  /** How a set's pieces take turns, besides one after another: all together, or row by row / column by column (lcars/flow.js waves). */
+  const CLIP_ORDERS = ["together", "down", "up", "right", "left"];
   function cleanTiming(steps) {
     const out = {};
     const ms = (v) => (v === "" || v == null ? -1 : Math.round(finite(v, -1)));
@@ -887,8 +889,8 @@
         ...((step || n === "content") && CLIP_EFFECTS.includes(c.effect) ? {
           effect: c.effect,
           ...(c.effect === "wipe" && WIPE_SIDES.includes(c.from) && c.from !== "left" ? { from: c.from } : {}),
-          ...(c.order === "together" ? { order: "together" } : {}),
-        } : {}),
+          ...(CLIP_ORDERS.includes(c.order) ? { order: c.order } : {}),
+        } : step && CLIP_ORDERS.includes(c.order) && c.order !== "together" ? { order: c.order } : {}),
         ...(track(c.track) ? { track: track(c.track) } : {}),
         ...(step && track(c.soundTrack) ? { soundTrack: track(c.soundTrack) } : {}),
       };
@@ -2744,6 +2746,48 @@
     return src;
   }
 
+  /**
+   * Your sounds that aren't in the project yet, for the Timeline: your library's
+   * (Preferences, Sounds) and, in a designer's build, the console sounds in
+   * lcars/sounds/ (not the PADD beep: trek-padd.js makes that, there's no file).
+   */
+  function yourSounds() {
+    const files = new Set([...attached.keys()].filter(isSoundSrc).map((src) => src.slice("sounds/".length).toLowerCase()));
+    return allSounds().filter((s) => (s.lib ? !files.has(baseName(s.lib.path).toLowerCase()) : BEEPS[s.value] && !files.has(baseName(BEEPS[s.value]).toLowerCase())));
+  }
+  /** Any sound as a sound file of the project (sounds/...): yours (lib:...) or a console sound (key, tap, chirp) copied in. */
+  async function soundFileFrom(value) {
+    if (isSoundSrc(value)) return value;
+    if (value.startsWith("lib:")) return beepFromLibrary(value);
+    if (!BEEPS[value]) return null;
+    try {
+      const res = await fetch(libURL(BEEPS[value]));
+      if (!res.ok) throw new Error(res.status);
+      const file = new File([await res.blob()], baseName(BEEPS[value]), { type: "audio/mpeg" });
+      const src = await imageSrcFor(file, "sounds");
+      attach(src, file);
+      return src;
+    } catch {
+      toast(`Could not read ${BEEPS[value]}`);
+      return null;
+    }
+  }
+  /** A set's Sound list: None, the project's sounds, then yours (by folder), which come into the project when chosen. */
+  function setSoundChoices(select, current) {
+    select.replaceChildren(new Option(OPTION_NAMES.beep.none, "none"));
+    for (const src of projectSounds()) select.add(new Option(soundTitle(src), src));
+    if (isSoundSrc(current) && !projectSounds().includes(current)) select.add(new Option(`${soundName(current)} (not in the project)`, current));
+    const yours = yourSounds();
+    for (const group of ["", ...new Set(yours.map((s) => s.group).filter(Boolean))].sort(byText)) {
+      const list = yours.filter((s) => (s.group || "") === group).sort(byName);
+      if (!list.length) continue;
+      const g = document.createElement("optgroup");
+      g.label = group ? `Your Sounds › ${groupLabel(group)}` : "Your Sounds";
+      for (const s of list) g.append(new Option(s.name, s.value));
+      select.append(g);
+    }
+  }
+
   /** Which groups are open in Preferences (folder paths), remembered. */
   const OPEN_GROUPS_KEY = "polaris:open-sound-groups";
   const openGroups = (() => {
@@ -4580,8 +4624,11 @@ ${pieces}
     /** The opening's timing as the page has it, sounds as the preview plays them. */
     config: () => flowConfig(doc, (src) => attached.get(src)?.url ?? src),
     /** A sound list (the project's sounds and your library's), and a choice from it as a project sound file. */
-    soundChoices: (select, current) => beepChoices(select, current),
-    takeSound: (value) => beepFromLibrary(value),
+    soundChoices: (select, current) => setSoundChoices(select, current),
+    takeSound: (value) => soundFileFrom(value),
+    /** Your sounds not in the project yet: { name, group, value, url() }; takeSound makes one a project file. */
+    yourSounds: () => yourSounds(),
+    groupLabel: (group) => groupLabel(group),
     /** Ask for a sound file and keep it in the project. */
     pickSoundFile: () => new Promise((resolve) => {
       const input = document.createElement("input");

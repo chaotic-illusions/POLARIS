@@ -680,7 +680,8 @@
    * in ms (and a step's sound; and from earlier versions, "delay" in ms after the
    * part before, and a step's "at" in seconds); anything left out is auto. The
    * content and each step may say how they come in: effect (EFFECTS), from (a
-   * wipe's side) and order ("turn": one after another, "together").
+   * wipe's side) and order ("turn": one after another, "together", or by
+   * rows or columns: "down", "up", "right", "left"; see waves()).
    */
   function stepConfig(root, opts) {
     let conf = opts.steps;
@@ -691,7 +692,7 @@
       if (!/^(\d+|frame|content|lead)$/.test(n) || !c || typeof c !== "object") continue;
       out[n] = { start: num(c.start), at: num(c.at), delay: num(c.delay), length: num(c.length), sound: typeof c.sound === "string" ? c.sound : "",
         name: typeof c.name === "string" ? c.name : "",
-        effect: EFFECTS.includes(c.effect) ? c.effect : "", from: c.from in WIPE_FROM ? c.from : "left", order: c.order === "together" ? "together" : "turn" };
+        effect: EFFECTS.includes(c.effect) ? c.effect : "", from: c.from in WIPE_FROM ? c.from : "left", order: ORDERS.includes(c.order) ? c.order : "turn" };
     }
     return out;
   }
@@ -710,6 +711,28 @@
    *   key   flickers on              flash  comes on bright and settles
    */
   const EFFECTS = ["grow", "wipe", "open", "type", "scan", "fade", "key", "flash"];
+  /** How a clip's pieces take turns (waves()): one after another, all together, or row by row / column by column. */
+  const DIRECTIONS = ["down", "up", "right", "left"];
+  const ORDERS = ["turn", "together", ...DIRECTIONS];
+  /**
+   * Which wave each piece comes in with: list ({ r: its box }) in reading
+   * order; "turn": one each, in that order; "together": one wave; "down",
+   * "up": row by row from the top or the bottom; "right", "left": column by
+   * column from the left or the right (pieces lined up within 8 px share one).
+   * Returns { of(item), count }.
+   */
+  function waves(list, order) {
+    if (order === "together") return { of: () => 0, count: 1 };
+    const key = { down: (r) => r.top, up: (r) => -r.bottom, right: (r) => r.left, left: (r) => -r.right }[order];
+    if (!key) return { of: (x) => list.indexOf(x), count: list.length };
+    const wave = new Map();
+    let n = -1, from = -Infinity;
+    for (const x of [...list].sort((a, b) => key(a.r) - key(b.r))) {
+      if (key(x.r) - from > 8) { n++; from = key(x.r); }
+      wave.set(x, n);
+    }
+    return { of: (x) => wave.get(x), count: n + 1 };
+  }
   const WIPE_FROM = {
     left: "inset(-2px 100% -2px -2px)", right: "inset(-2px -2px -2px 100%)",
     top: "inset(-2px -2px 100% -2px)", bottom: "inset(100% -2px -2px -2px)",
@@ -795,7 +818,16 @@
     const stepEnds = nums.map((n, i) => {
       const items = page.stepped.filter((s) => s.step === n);
       const span = parts[n]?.length ?? budget(base[i]);
-      if (!parts[n]?.effect) return revealStep(items, run, span, starts[i]);
+      if (!parts[n]?.effect) {
+        // Each piece its own way, all at once; or row by row, column by column (each wave half the span).
+        if (!DIRECTIONS.includes(parts[n]?.order)) return revealStep(items, run, span, starts[i]);
+        const list = items.map((s) => ({ s, r: s.el.getBoundingClientRect() }));
+        const w = waves(list, parts[n].order);
+        const each = w.count < 2 ? span : Math.max(150, span * 0.5), gap = w.count < 2 ? 0 : (span - each) / (w.count - 1);
+        let end = starts[i];
+        for (let k = 0; k < w.count; k++) end = Math.max(end, revealStep(list.filter((x) => w.of(x) === k).map((x) => x.s), run, each, starts[i] + k * gap));
+        return end;
+      }
       for (const s of items) for (const l of s.labels) l.style.visibility = ""; // its words come with it
       return comeIn(items.map((s) => ({ el: s.el, how: s.role })), run, parts[n], span, starts[i]);
     });
@@ -871,21 +903,23 @@
 
   /**
    * A clip's pieces come in its way (fx: { effect, from, order }, EFFECTS),
-   * within span ms from at ms: one after another in reading order, each taking
-   * half the span, or all together, each the whole span. items: { el, how }
+   * within span ms from at ms: one after another in reading order (or row by
+   * row, column by column: waves()), each taking half the span, or all
+   * together, each the whole span. items: { el, how }
    * (a PADD starts on its cue, as well). Returns when it's done (ms from now).
    */
   function comeIn(items, run, fx, span, at) {
     const list = items.map((x) => ({ ...x, r: x.el.getBoundingClientRect() }))
       .sort((a, b) => Math.round(a.r.top / 12) - Math.round(b.r.top / 12) || a.r.left - b.r.left);
-    const n = list.length;
+    const w = waves(list, fx.order);
     const len = Math.max(100, span);
-    const together = fx.order === "together" || n < 2;
+    const together = w.count < 2;
     const each = together ? len : Math.max(100, len * 0.5);
-    const gap = together ? 0 : (len - each) / (n - 1);
+    const gap = together ? 0 : (len - each) / (w.count - 1);
     let done = at;
-    list.forEach(({ el, how, r }, i) => {
-      const delay = at + i * gap, opts = { duration: each, delay, fill: "backwards" };
+    list.forEach((x) => {
+      const { el, how, r } = x;
+      const delay = at + w.of(x) * gap, opts = { duration: each, delay, fill: "backwards" };
       const wide = r.width >= r.height;
       const clip = (from, easing = "linear") => run.anims.push(el.animate([{ clipPath: from }, { clipPath: "inset(-2px)" }], { ...opts, easing }));
       if (how === "padd") {

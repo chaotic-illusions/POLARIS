@@ -49,6 +49,9 @@
   ];
   const EFFECT_SHORT = { grow: "Grow", wipe: "Wipe", open: "Open", type: "Type", scan: "Scan", fade: "Fade", key: "Key on", flash: "Flash" };
   const SIDES = [["left", "From the left"], ["right", "From the right"], ["top", "From the top"], ["bottom", "From the bottom"]];
+  /** Row by row, column by column (lcars/flow.js waves): pieces in a row (or column) come in together. */
+  const DIRECTIONS = [["down", "Row by row, top down"], ["up", "Row by row, bottom up"], ["right", "Column by column, left to right"], ["left", "Column by column, right to left"]];
+  const YOURS_OPEN_KEY = "polaris:tl-yours-open";
 
   let api = null;  // from builder.js
   let on = false;  // the view is showing
@@ -73,6 +76,8 @@
     wasPlaying: false,
     fresh: "",          // the sound just added to the project (marked in Sounds)
     showSounds: false,  // open Sounds (a sound was just added)
+    yoursOpen: (() => { try { return localStorage.getItem(YOURS_OPEN_KEY) !== "0"; } catch { return true; } })(),
+    yoursGroups: new Set(), // the folders of your Sounds opened there
   };
 
   // The page's clock finds its host here (builder/preview-clock.js).
@@ -447,8 +452,8 @@
     api.toast(`${api.soundTitle(src)} is in the project: drag it onto an audio track, + puts it at the playhead, ⟳ loops it under the page`);
   }
 
-  /** Dragging a library sound from the panel onto an audio track (or the row past the last: a new one). */
-  function dragSound(e, src, name) {
+  /** Dragging a sound from the panel onto an audio track (or the row past the last: a new one); take: its src, or a way to get it (yours: copied in). */
+  function dragSound(e, take, name) {
     if (e.button !== 0 || e.target.closest("button")) return;
     e.preventDefault();
     const x0 = e.clientX, y0 = e.clientY;
@@ -474,7 +479,9 @@
       removeEventListener("pointercancel", cancel);
       ghost?.remove();
       lane?.classList.remove("drop");
-      if (ghost && lane) placeSound(src, at, Number(lane.dataset.track));
+      if (!ghost || !lane) return;
+      const track = Number(lane.dataset.track);
+      Promise.resolve(typeof take === "function" ? take() : take).then((src) => src && placeSound(src, at, track));
     };
     const cancel = () => { lane = null; up(); };
     addEventListener("pointermove", move);
@@ -756,18 +763,19 @@
     const out = [pickBox("Comes in", EFFECTS, own.effect || "", (v) => {
       api.setTiming(d, c.key, "effect", v || null);
       if (v !== "wipe") api.setTiming(d, c.key, "from", null);
-      if (!v) api.setTiming(d, c.key, "order", null);
+      // Each its own way keeps a direction (a set's), not "all together" (that's how it comes in anyway).
+      if (!v && (own.order === "together" || !c.step)) api.setTiming(d, c.key, "order", null);
       api.commit();
     })];
     if (own.effect) {
-      const row = el("div", "timing-row");
-      if (own.effect === "wipe") row.append(pickBox("Side", SIDES, own.from || "left", (v) => set("from", v === "left" ? null : v)));
-      row.append(pickBox("Its pieces", [["", "One after another"], ["together", "All together"]], own.order || "", (v) => set("order", v || null)));
-      out.push(row);
+      if (own.effect === "wipe") out.push(pickBox("Side", SIDES, own.from || "left", (v) => set("from", v === "left" ? null : v)));
+      out.push(pickBox("Its pieces", [["", "One after another"], ...DIRECTIONS, ["together", "All together"]], own.order || "", (v) => set("order", v || null)));
     } else {
       out.push(note(c.key === "content" ? "Words type, pictures scan in, words on the frame key on."
         : "Bars, buttons and gauges grow along, then their words key on; words type, pictures scan in."));
+      if (c.step) out.push(pickBox("Its pieces", [["", "All at once"], ...DIRECTIONS], own.order || "", (v) => set("order", v || null)));
     }
+    if (own.order && own.order !== "together") out.push(note("A row (or column) at a time, each taking half the set's length: give the set more length to slow it down."));
     return out;
   }
   const actions = (...buttons) => {
@@ -842,6 +850,8 @@
       body.push(row);
     }
     if (list.length) body.push(note("Drag a sound onto an audio track. + puts it at the playhead; ⟳ loops it under the page (ambience)."));
+    const yours = yoursTree();
+    if (yours) body.push(yours);
     if (api.isStartScreen() && !d.sound) body.push(actions(api.actionButton("Add power-up", "blue", () => { d.sound = true; d.soundFile = ""; api.commit(); })));
     const sec = api.section("Sounds", body);
     const sum = sec.querySelector("summary");
@@ -883,6 +893,61 @@
     );
     if (!api.soundInUse(src)) row.append(mini("×", "TAKE IT OUT OF THE PROJECT", () => { api.dropSound(src); api.commit(); api.renderInspector(); }));
     row.addEventListener("pointerdown", (e) => dragSound(e, src, name));
+    return row;
+  }
+
+  /**
+   * Your Sounds (Preferences) not in the project yet, under the project's: a
+   * folder, with your folders inside. Used (dragged onto a track, +, ⟳), one
+   * is copied into the project and moves up to its sounds.
+   */
+  function yoursTree() {
+    const list = api.yourSounds();
+    if (!list.length) return null;
+    const folder = (label, open, onToggle, rows, cls = "") => {
+      const tree = document.createElement("details");
+      tree.className = `tl-tree${cls}`;
+      tree.open = open;
+      tree.addEventListener("toggle", () => onToggle(tree.open));
+      const sum = el("summary");
+      sum.append(el("span", "nm", label));
+      tree.append(sum);
+      const body = el("div", "tl-tree-body");
+      body.append(...rows);
+      tree.append(body);
+      return tree;
+    };
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    const rows = list.filter((s) => !s.group).sort(byName).map(yourRow);
+    for (const g of [...new Set(list.map((s) => s.group).filter(Boolean))].sort()) {
+      rows.push(folder(api.groupLabel(g), state.yoursGroups.has(g), (open) => (open ? state.yoursGroups.add(g) : state.yoursGroups.delete(g)),
+        list.filter((s) => s.group === g).sort(byName).map(yourRow)));
+    }
+    const tree = folder(`Your Sounds · ${list.length}`, state.yoursOpen, (open) => {
+      state.yoursOpen = open;
+      try { localStorage.setItem(YOURS_OPEN_KEY, open ? "1" : "0"); } catch { /* storage unavailable */ }
+    }, rows, " yours");
+    tree.title = "YOUR SOUNDS (EDIT, PREFERENCES, SOUNDS): USE ONE AND IT COMES INTO THE PROJECT";
+    return tree;
+  }
+  function yourRow(s) {
+    const row = el("div", "tl-sound mine");
+    row.title = "DRAG ONTO AN AUDIO TRACK (IT COMES INTO THE PROJECT)";
+    row.append(el("span", "nm", s.name));
+    const take = () => api.takeSound(s.value).then((src) => (src && /^sounds\//.test(src) ? src : null));
+    const mini = (text, title, fn) => {
+      const b = el("button", "tl-mini", text);
+      b.type = "button";
+      b.title = title;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    row.append(
+      mini("▶", "PLAY IT", () => s.url().then((u) => u && window.TrekPadd?.audition?.(u)).catch(() => {})),
+      mini("+", "PUT IT AT THE PLAYHEAD", async () => { const src = await take(); if (src) placeSound(src, ready()?.t ?? 0); }),
+      mini("⟳", "LOOP IT UNDER THE PAGE (AMBIENCE)", async () => { const src = await take(); if (src) placeSound(src, 0, null, { loop: true }); }),
+    );
+    row.addEventListener("pointerdown", (e) => dragSound(e, take, s.name));
     return row;
   }
 
