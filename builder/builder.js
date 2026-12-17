@@ -897,6 +897,17 @@
     return out;
   }
 
+  /** A sound of its own, as the project keeps it: { sound, at (s), track, loop, volume }. */
+  function cleanLayer(l) {
+    const volume = Math.round(Math.min(1, Math.max(0, finite(l.volume, 1))) * 100) / 100;
+    return {
+      sound: l.sound, at: Math.max(0, finite(l.at, 0)),
+      ...(Number.isInteger(Number(l.track)) && Number(l.track) >= 1 && Number(l.track) <= 20 ? { track: Number(l.track) } : {}),
+      ...(l.loop === true ? { loop: true } : {}),
+      ...(volume < 1 ? { volume } : {}),
+    };
+  }
+
   function cleanPage(doc) {
     const blank = blankDoc();
     for (const key of ["cols", "rows", "cell"]) {
@@ -910,11 +921,12 @@
     // The opening's own sound (blank: the built-in power-up), and its parts' timing (cleanTiming).
     doc.soundFile = isSoundSrc(doc.soundFile) ? doc.soundFile : "";
     doc.steps = cleanTiming(doc.steps);
-    // Sounds layered on top of the opening's: each a file and when it starts (seconds from the beginning).
+    // Sounds layered on top of the opening's: each a file and when it starts (seconds from the beginning);
+    // a loop (ambience) goes on under the page; a volume under 1 is quieter.
     doc.layers = (Array.isArray(doc.layers) ? doc.layers : [])
-      .filter((l) => l && typeof l === "object" && isSoundSrc(l.sound))
-      .map((l) => ({ sound: l.sound, at: Math.max(0, finite(l.at, 0)),
-        ...(Number.isInteger(Number(l.track)) && Number(l.track) >= 1 && Number(l.track) <= 20 ? { track: Number(l.track) } : {}) }));
+      .filter((l) => l && typeof l === "object" && isSoundSrc(l.sound)).map(cleanLayer);
+    // The project's ambience (loops on every page) that this page goes without.
+    doc.quiet = [...new Set((Array.isArray(doc.quiet) ? doc.quiet : []).filter(isSoundSrc))];
     // How many video and audio tracks the Timeline shows (at least one of each, and as many as are used).
     const tracks = doc.tracks && typeof doc.tracks === "object" ? doc.tracks : {};
     doc.tracks = { video: Math.min(20, Math.max(1, Math.round(finite(tracks.video, 1)))), audio: Math.min(20, Math.max(1, Math.round(finite(tracks.audio, 1)))) };
@@ -959,6 +971,9 @@
       version: SITE_VERSION, name: typeof d.name === "string" ? d.name : "", pages,
       // Sounds added to the project's library (the Timeline's Sounds), kept even before a page uses them.
       library: [...new Set((Array.isArray(d.library) ? d.library : []).filter(isSoundSrc))],
+      // Ambience on every page: loops (each as a page's sound of its own, cleanLayer), a page can go without (page.quiet).
+      ambience: (Array.isArray(d.ambience) ? d.ambience : []).filter((a) => a && typeof a === "object" && isSoundSrc(a.sound))
+        .map((a) => ({ ...cleanLayer(a), loop: true })),
       current: Math.min(Math.max(0, d.current | 0), pages.length - 1),
       nextPage: Math.max(d.nextPage || 1, ...used.map((n) => n + 1)),
     };
@@ -1931,11 +1946,7 @@
     inspector.replaceChildren();
     const h = document.createElement("h2");
     h.textContent = `${pieces.length} pieces selected`;
-    const note = document.createElement("p");
-    note.className = "note";
-    note.textContent = "Drag any of them to move them all; the arrows nudge them. Copy, cut, paste, duplicate and delete work on all of them. " +
-      "Shift-click a piece to add it or take it out; Esc selects nothing. Ctrl+G puts them in a group.";
-    inspector.append(h, section("Opening", [stepField(pieces), groupField(pieces)]), section("Help", [note]));
+    inspector.append(h, section("Opening", [stepField(pieces), groupField(pieces)]));
   }
 
   /**
@@ -1947,7 +1958,7 @@
     const wrap = document.createElement("label");
     wrap.className = "field";
     const cap = document.createElement("span");
-    cap.textContent = "Opening clip (blank: with the frame or the content · 1, 2, 3 ...: that clip, timed in the Timeline (Ctrl+2) · in a group: the order it grows in)";
+    cap.textContent = "Asset set (blank: with the frame or the content · 1, 2, 3 ...: that set, timed in the Timeline (Ctrl+2) · in a group: the order it grows in)";
     const input = document.createElement("input");
     input.type = "number";
     input.min = "1";
@@ -2163,15 +2174,8 @@
       }
       const ratio = (doc.cols / doc.rows).toFixed(2);
       // Built as text, not HTML: the sizes come from the page, which may come from a file.
-      const kbd = document.createElement("kbd");
-      kbd.textContent = "Ctrl+V";
-      note.replaceChildren(
-        `The board is ${doc.cols} × ${doc.rows} cells (${ratio}:1), ${doc.cols * doc.cell} × ${doc.rows * doc.cell} design pixels. ` +
-          `It scales to fit any window, with black bars where the window's shape differs.`,
-        document.createElement("br"), document.createElement("br"),
-        "Bars and buttons are usually 4 cells high, with 1-cell gaps.",
-        document.createElement("br"), document.createElement("br"),
-        "Select a piece to edit it, or drag one in from the left. ", kbd, " pastes a piece you copied.");
+      note.textContent = `The board is ${doc.cols} × ${doc.rows} cells (${ratio}:1), ${doc.cols * doc.cell} × ${doc.rows * doc.cell} design pixels. ` +
+        `It scales to fit any window, with black bars where the window's shape differs.`;
     };
     pick.addEventListener("change", () => {
       const s = screens.find((x) => x.id === pick.value);
@@ -2206,9 +2210,8 @@
       actionButton("Delete page", "rose", deletePage),
     );
 
-    inspector.append(section("Page", [field(doc, "title", "Page title", "text", { page: true }), fileWrap, screen, row, pageActions]),
-      section("Opening", openingSettings()), section("Groups", groupSettings()), section("Publish", exportSettings()),
-      section("Help", [note, shortcutList()]));
+    inspector.append(section("Page", [field(doc, "title", "Page title", "text", { page: true }), fileWrap, screen, row, note, pageActions]),
+      section("Opening", openingSettings()), section("Groups", groupSettings()), section("Publish", exportSettings()));
   }
 
   /*
@@ -2289,7 +2292,7 @@
     const out = [openingPicker(doc)];
     const note = document.createElement("p");
     note.className = "note";
-    note.textContent = "Time it, make clips of pieces and add its sounds in the Timeline: View, Timeline (Ctrl+2).";
+    note.textContent = "Time it, make sets of pieces and add its sounds and ambience in the Timeline: View, Timeline (Ctrl+2).";
     out.push(note, Object.assign(actionButton("Open the Timeline", "orange", () => COMMANDS.view("timeline")), { style: "margin-top: 4px" }));
     return out;
   }
@@ -2320,7 +2323,7 @@
     return box;
   }
 
-  /** Every keyboard shortcut, for the Help section (the menus, top left, have them too). */
+  /** Every keyboard shortcut of the Build view, for Help (the menus, top left, have them too). */
   function shortcutList() {
     const list = document.createElement("dl");
     list.className = "keys";
@@ -2345,10 +2348,53 @@
     ["H · V", "Flip an elbow"],
     ["Double-click · Enter", "Edit a label on the board"],
     ["Ctrl+Z · Ctrl+Y", "Undo · redo"],
-    ["Ctrl+1 · Ctrl+2", "Build · Timeline (the opening's timing, clips and sounds)"],
+    ["Ctrl+1 · Ctrl+2", "Build · Timeline (the opening's timing, asset sets and sounds)"],
     ["Ctrl+S · Ctrl+Shift+S", "Save · save as"],
     ["Ctrl+O · Ctrl+Shift+N", "Open · new window (app)"],
+    ["F1", "Help"],
   ];
+
+  /*
+   * Help (the Help menu, F1): how each view works and its keys, a tab each,
+   * opening on the view you're in.
+   */
+  const helpDialog = $("#help");
+  const HELP = {
+    build: () => [
+      "Drag a piece in from the left, or click one on the board to edit it in the panel on the right.",
+      "Bars and buttons are usually 4 cells high, with 1-cell gaps.",
+      "Several pieces selected: drag any of them to move them all; the arrows nudge them. Copy, cut, paste, duplicate and delete work on all of them. Ctrl+G puts them in a group.",
+      "Ctrl+V pastes a piece you copied, on any page.",
+      shortcutList(),
+    ],
+    timeline: () => [
+      "The page plays at the top, its tracks below. Video tracks hold the asset sets (pieces that come in together); audio tracks hold the sounds.",
+      "Frame and Content hold the pieces in no set of yours: the frame (bars, elbows, buttons, gauges) draws first, then the content (words, pictures). Pick pieces on the page (Shift-click for more) to make a set of your own.",
+      "Auto timing: the frame, then the content, then each set in turn, sharing the time to the end of the sound. Drag a clip, or give it a start or length, and it keeps its own time (outlined in white).",
+      "Sounds: Add brings a sound file into the project. Drag one onto an audio track, + puts it at the playhead, and ⟳ loops it under the page as ambience (on this page, or every page).",
+      window.PolarisTimeline?.keys() ?? "",
+    ],
+  };
+  function showHelpTab(name) {
+    for (const t of helpDialog.querySelectorAll("[data-help]")) {
+      const on = t.dataset.help === name;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+    }
+    const body = $("#help-body");
+    body.replaceChildren(...HELP[name]().filter(Boolean).map((x) => {
+      if (typeof x !== "string") return x;
+      const p = document.createElement("p");
+      p.className = "note";
+      p.textContent = x;
+      return p;
+    }));
+  }
+  function openHelp(name = view) {
+    showHelpTab(name in HELP ? name : "build");
+    if (!helpDialog.open) helpDialog.showModal();
+  }
+  for (const t of helpDialog.querySelectorAll("[data-help]")) t.addEventListener("click", () => showHelpTab(t.dataset.help));
 
   /** Text-as-shapes switch, which font file it uses, and a way to choose one. */
   function exportSettings() {
@@ -3185,6 +3231,11 @@
   document.addEventListener("keydown", (e) => {
     const typing = e.target.closest?.("input, textarea, select") || e.target.isContentEditable;
     const mod = e.ctrlKey || e.metaKey;
+    if (e.key === "F1") {
+      e.preventDefault();
+      openHelp();
+      return;
+    }
     if (APP && mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
       e.preventDefault();
       COMMANDS.newWindow();
@@ -3279,7 +3330,11 @@
    * where the page finds it.
    */
   function flowAttrs(page, url = (src) => src) {
-    if (!page.flow || page.flow === "none") return "";
+    if (!page.flow || page.flow === "none") {
+      // No opening: only its loops (ambience), which play from the start.
+      const loops = flowConfig(page, url).layers.filter((l) => l.loop);
+      return loops.length ? ` data-flow-layers="${esc(JSON.stringify(loops))}"` : "";
+    }
     let attrs = ` data-flow="${esc(page.flow)}"`;
     if (page.sound && page.soundFile) attrs += ` data-flow-sound="${esc(url(page.soundFile))}"`;
     else if (playsPowerUp(page)) attrs += " data-flow-sound";
@@ -3301,6 +3356,10 @@
       if (Object.keys(rest).length) steps[n] = { ...rest, ...(rest.sound ? named(rest.sound) : {}) };
     }
     const layers = (page.layers || []).map(({ track, ...l }) => ({ ...l, ...named(l.sound) }));
+    // The project's ambience, after the page's own sounds (as site-<n>, for the Timeline), unless the page goes without.
+    (site?.ambience || []).forEach(({ track, ...a }, k) => {
+      if (!(page.quiet || []).includes(a.sound)) layers.push({ ...a, loop: true, id: `site-${k}`, ...named(a.sound) });
+    });
     return { steps, layers };
   }
   /**
@@ -3791,6 +3850,7 @@ ${pieces}
       for (const c of Object.values(page.steps || {})) if (c.sound) used.add(c.sound);
       for (const l of page.layers || []) used.add(l.sound);
     }
+    for (const a of site.ambience || []) used.add(a.sound);
     return [...used].filter((src) => attached.has(src));
   }
 
@@ -4006,7 +4066,8 @@ ${pieces}
       const url = (src) => startSounds.get(src) ?? "";
       const steps = Object.fromEntries(Object.entries(page.steps || {}).map(([n, c]) => [n, { ...c, sound: c.sound ? url(c.sound) : "" }]));
       const sound = page.sound ? (page.soundFile && url(page.soundFile)) || true : false;
-      const layers = (page.layers || []).map((l) => ({ ...l, sound: url(l.sound) })).filter((l) => l.sound);
+      // Not its loops: they'd play on under the builder.
+      const layers = (page.layers || []).filter((l) => !l.loop).map((l) => ({ ...l, sound: url(l.sound) })).filter((l) => l.sound);
       requestAnimationFrame(() => { if (board.isConnected) LcarsFlow.play(board, { style: page.flow, sound, steps, layers }); });
     }
   }
@@ -4538,14 +4599,13 @@ ${pieces}
     }),
     playSound: (v) => playBeep(v),
     openingPicker: (page) => openingPicker(page),
-    /** Your sound library (Preferences, Sounds): { name, group, value ("lib:..."), url() }. */
-    librarySounds: () => allSounds().filter((s) => String(s.value).startsWith("lib:")),
-    groupLabel: (group) => groupLabel(group),
     /** The project's library: its sounds, a sound's name, whether a page uses it; add one, take one out. */
     projectSounds: () => projectSounds(),
     soundTitle: (src) => soundTitle(src),
     soundInUse: (src) => usedFiles(false).includes(src),
     keepSound: (src) => { site.library ||= []; if (!site.library.includes(src)) site.library.push(src); },
+    /** The project (its ambience: site.ambience, loops on every page). */
+    get site() { return site; },
     dropSound: (src) => { site.library = (site.library || []).filter((s) => s !== src); },
     pieceName: (p) => `${document.querySelector(`.tool[data-type="${p.type}"]`)?.textContent ?? p.type} ${p.id}`,
     selectInBuild: (ids) => { setView("build"); setPicked(ids); },
@@ -4598,6 +4658,11 @@ ${pieces}
       ["Select the group", "", () => selectGroup(), { when: () => selectedPieces().some((p) => p.group) }],
       ["Hide while editing", "", () => veilGroup(undefined, true), { when: () => selectedPieces().some((p) => p.group) }],
       ["Show hidden groups", "", () => showAllGroups(), { when: () => veiled.size > 0 }],
+    ]],
+    ["Help", "rose", [
+      ["Build view", "", () => openHelp("build")],
+      ["Timeline view", "", () => openHelp("timeline")],
+      ["The view you're in", "F1", () => openHelp()],
     ]],
   ];
   const menubar = $("#menubar");

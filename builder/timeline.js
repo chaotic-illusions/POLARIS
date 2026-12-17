@@ -5,17 +5,20 @@
  *
  *   - the page itself, at the playhead, on the preview clock
  *     (builder/preview-clock.js), with play, pause, stop, frames and speeds
- *   - its tracks, as in a video editor: video tracks hold the opening's clips
- *     (the frame, the content, and clips of pieces you make), audio tracks its
- *     sounds (the power-up or the page's own sound, sounds of their own, and a
- *     clip's sound). Drag a clip to move it (up and down to another track),
- *     its end to change its length; double-click it for auto timing.
- *   - the project's sound library (Sounds, Add): a sound dragged from it onto
- *     an audio track plays there, or + puts it at the playhead
- *   - pieces picked on the page (click, Shift-click) become a clip, or move
- *     to another one, or back out of theirs
- *   - how a clip comes in (its effect; lcars/flow.js comeIn), or each piece
- *     its own way
+ *   - its tracks, as in a video editor: video tracks hold the opening's asset
+ *     sets (the frame, the content, and sets of pieces you make), audio tracks
+ *     its sounds (the power-up or the page's own sound, sounds of their own,
+ *     a set's sound, and loops: ambience, on this page or every page). Drag a
+ *     clip to move it (up and down to another track), its end to change its
+ *     length; double-click it for auto timing.
+ *   - the project's sounds (Sounds; Add picks a sound file): a sound dragged
+ *     onto an audio track plays there, + puts it at the playhead, and a loop
+ *     (ambience) goes on under the page; on every page, it carries on from
+ *     page to page (site.ambience; a page can go without it, page.quiet)
+ *   - pieces picked on the page (click, Shift-click) become a set, or move
+ *     to another one, or back out of theirs; a set's line in Asset Sets
+ *     opens to what's in it and how it comes in (its effect; lcars/flow.js
+ *     comeIn), or each piece its own way
  *   - a new track: drag a clip past the outermost track of its kind, onto the
  *     row waiting there (or + Video, + Audio)
  *
@@ -47,7 +50,6 @@
   const EFFECT_SHORT = { grow: "Grow", wipe: "Wipe", open: "Open", type: "Type", scan: "Scan", fade: "Fade", key: "Key on", flash: "Flash" };
   const SIDES = [["left", "From the left"], ["right", "From the right"], ["top", "From the top"], ["bottom", "From the bottom"]];
 
-  const LIB_OPEN_KEY = "polaris:tl-library-open";
   let api = null;  // from builder.js
   let on = false;  // the view is showing
   const state = {
@@ -69,10 +71,8 @@
     width: 0,
     scrubbing: null,    // the ruler or lane being scrubbed
     wasPlaying: false,
-    adding: false,      // the panel's Add (a sound into the project's library) is open
-    fresh: "",          // the sound just added to the library (marked there)
-    libOpen: (() => { try { return localStorage.getItem(LIB_OPEN_KEY) === "1"; } catch { return false; } })(),
-    addOpen: new Set(), // the groups of your Sounds opened in Add
+    fresh: "",          // the sound just added to the project (marked in Sounds)
+    showSounds: false,  // open Sounds (a sound was just added)
   };
 
   // The page's clock finds its host here (builder/preview-clock.js).
@@ -247,7 +247,7 @@
     else if (key === "ArrowRight") stepBy(by);
     else if (key === "l" || key === "L") setLoop(!state.loop);
     else if (key === "Delete" || key === "Backspace") removeChosen();
-    else if (key === "Escape") { state.pick = null; state.picked.clear(); state.adding = false; paintPicks(); state.dirty = true; api.renderInspector(); }
+    else if (key === "Escape") { state.pick = null; state.picked.clear(); paintPicks(); state.dirty = true; api.renderInspector(); }
     else return false;
     return true;
   }
@@ -263,7 +263,7 @@
       const step = /^\d+$/.test(key);
       return {
         id: p.id, kind: "video", key, step, start: p.start, length: p.length, track: c.track || 1, effect: c.effect || "",
-        label: key === "frame" ? "Frame" : key === "content" ? "Content" : c.title || `Clip ${key}`,
+        label: key === "frame" ? "Frame" : key === "content" ? "Content" : c.title || `Set ${key}`,
         own: c.start != null || c.length != null || c.delay != null || c.at != null,
       };
     });
@@ -274,20 +274,25 @@
         c = { key: "lead", lead: true, track: steps.lead?.track, own: steps.lead?.start != null, label: s.id === "power-up" ? "Power-up" : s.label };
       } else if (/^layer-\d+$/.test(s.id)) {
         const i = Number(s.id.slice(6)) - 1;
-        c = { layer: i, track: d.layers?.[i]?.track, own: true, label: s.label };
+        c = { layer: i, track: d.layers?.[i]?.track, own: true, label: s.loop ? `⟳ ${s.label}` : s.label };
+      } else if (/^site-\d+$/.test(s.id)) {
+        const k = Number(s.id.slice(5));
+        c = { site: k, track: api.site?.ambience?.[k]?.track, own: true, label: `⟳ ${s.label} · every page` };
       } else {
         const m = s.id.match(/^step-(\d+)-sound$/);
         if (!m) continue;
         const n = m[1];
-        c = { stepSound: n, track: steps[n]?.soundTrack, own: false, label: `${steps[n]?.title || `Clip ${n}`}: ${fileOf(steps[n]?.sound)}` };
+        c = { stepSound: n, track: steps[n]?.soundTrack, own: false, label: `${steps[n]?.title || `Set ${n}`}: ${fileOf(steps[n]?.sound)}` };
       }
-      audio.push({ id: s.id, kind: "audio", start: s.start, length: s.length, peaks: s.peaks, ...c });
+      // A loop (ambience) goes on under the page: length is one time round.
+      audio.push({ id: s.id, kind: "audio", start: s.start, length: s.length, peaks: s.peaks, loop: !!s.loop, ...c });
     }
-    // A sound without a track of its own goes on the first audio track where it overlaps nothing.
+    // A sound without a track of its own goes on the first audio track where it overlaps nothing (a loop, from its start on).
+    const end = (a) => (a.loop ? Infinity : a.start + a.length);
     const placed = audio.filter((a) => a.track);
     for (const a of audio.filter((x) => !x.track)) {
       let n = 1;
-      while (placed.some((b) => b.track === n && b.start < a.start + a.length && a.start < b.start + b.length)) n++;
+      while (placed.some((b) => b.track === n && b.start < end(a) && a.start < end(b))) n++;
       a.track = n;
       placed.push(a);
     }
@@ -309,6 +314,7 @@
       if (a.lead && !d.steps?.lead?.track) api.setTiming(d, "lead", "track", a.track);
       else if (a.layer != null && d.layers?.[a.layer] && !d.layers[a.layer].track) d.layers[a.layer].track = a.track;
       else if (a.stepSound != null && d.steps?.[a.stepSound] && !d.steps[a.stepSound].soundTrack) api.setTiming(d, a.stepSound, "soundTrack", a.track);
+      else if (a.site != null && api.site?.ambience?.[a.site] && !api.site.ambience[a.site].track) api.site.ambience[a.site].track = a.track;
     }
   }
 
@@ -332,6 +338,11 @@
       if (!l) return;
       if (start !== undefined) l.at = Math.max(0, Math.round(start - SOUND_IN)) / 1000;
       if (track !== undefined) l.track = track;
+    } else if (c.site != null) {
+      const a = api.site?.ambience?.[c.site];
+      if (!a) return;
+      if (start !== undefined) a.at = Math.max(0, Math.round(start - SOUND_IN)) / 1000;
+      if (track !== undefined) a.track = track;
     } else if (c.stepSound != null) {
       const s = d.steps[c.stepSound];
       if (!s?.sound) return;
@@ -360,16 +371,16 @@
       api.commit();
       api.toast(`${c.label} starts at the beginning`);
     } else {
-      api.toast(c.stepSound != null ? "A clip's sound starts with its clip" : "A sound of its own has no auto time: drag it, or set its start");
+      api.toast(c.stepSound != null ? "A set's sound starts with its set" : "A sound of its own has no auto time: drag it, or set its start");
     }
   }
 
-  /** Take the chosen clip away: a clip's pieces go back to the frame or the content; a sound comes off. */
+  /** Take the chosen clip away: a set's pieces go back to the frame or the content; a sound comes off (the project's ambience: off this page). */
   function removeClip(c) {
     const d = api.doc;
     if (!c) return;
     if (c.kind === "video") {
-      if (!c.step) return api.toast(`The ${c.label.toLowerCase()} is part of every opening: its pieces are the ones in no clip`);
+      if (!c.step) return api.toast(`The ${c.label.toLowerCase()} is part of every opening: its pieces are the ones in no set`);
       for (const p of piecesOf(c.key)) delete p.openStep;
       delete d.steps[c.key];
     } else if (c.lead) {
@@ -378,6 +389,9 @@
       delete d.steps?.lead;
     } else if (c.layer != null) {
       d.layers.splice(c.layer, 1);
+    } else if (c.site != null) {
+      const a = api.site?.ambience?.[c.site];
+      if (a) d.quiet = [...new Set([...(d.quiet || []), a.sound])];
     } else if (c.stepSound != null) {
       api.setTiming(d, c.stepSound, "sound", null);
       api.setTiming(d, c.stepSound, "soundTrack", null);
@@ -387,7 +401,7 @@
   }
   const removeChosen = () => removeClip(chosenClip());
 
-  /** The picked pieces make a new clip, coming in after the others. */
+  /** The picked pieces make a new set, coming in after the others. */
   function makeClip(ids) {
     const d = api.doc;
     const pieces = d.pieces.filter((p) => ids.has(p.id) && !p.group);
@@ -398,7 +412,7 @@
     state.picked.clear();
     state.pick = `step-${n}`;
     api.commit();
-    api.toast(`Clip ${n}: ${pieces.length} piece${pieces.length > 1 ? "s" : ""}. It comes in after the others; drag it where you want it.`);
+    api.toast(`Set ${n}: ${pieces.length} piece${pieces.length > 1 ? "s" : ""}. It comes in after the others; drag it where you want it.`);
   }
   function moveToClip(ids, key) {
     const pieces = api.doc.pieces.filter((p) => ids.has(p.id) && !p.group);
@@ -411,31 +425,26 @@
     api.commit();
   }
 
-  /** A sound of the project's library onto the tracks, as a sound of its own: starting at start ms, on track (none: the first free one). */
-  function placeSound(src, start, track) {
+  /** A sound of the project onto the tracks, as a sound of its own: starting at start ms, on track (none: the first free one); loop: ambience. */
+  function placeSound(src, start, track, { loop = false } = {}) {
     const d = api.doc;
     d.layers ||= [];
     pinSounds();
-    d.layers.push({ sound: src, at: Math.max(0, Math.round(start)) / 1000, ...(track ? { track } : {}) });
+    d.layers.push({ sound: src, at: Math.max(0, Math.round(start)) / 1000, ...(track ? { track } : {}), ...(loop ? { loop: true } : {}) });
     if (track) d.tracks = { video: 1, audio: 1, ...(d.tracks || {}), audio: Math.min(MAX_TRACKS, Math.max(d.tracks?.audio || 1, track)) };
     state.pick = `layer-${d.layers.length}`;
     api.commit();
   }
 
-  /** A sound into the project's library (from a file or your Sounds), opened there to drag onto a track. */
+  /** A sound file into the project (Sounds, Add), shown there to drag onto a track. */
   function keepSound(src) {
     if (!src || !/^sounds\//.test(src)) return;
     api.keepSound(src);
-    state.adding = false;
     state.fresh = src;
-    setLibOpen(true);
+    state.showSounds = true;
     api.commit();
     api.renderInspector();
-    api.toast(`${api.soundTitle(src)} is in the project: drag it onto an audio track, or + puts it at the playhead`);
-  }
-  function setLibOpen(yes) {
-    state.libOpen = yes;
-    try { localStorage.setItem(LIB_OPEN_KEY, yes ? "1" : "0"); } catch { /* storage unavailable */ }
+    api.toast(`${api.soundTitle(src)} is in the project: drag it onto an audio track, + puts it at the playhead, ⟳ loops it under the page`);
   }
 
   /** Dragging a library sound from the panel onto an audio track (or the row past the last: a new one). */
@@ -510,11 +519,26 @@
     const b = el("div", `tl-clip ${kind}${c.own ? " own" : ""}${c.id === state.pick ? " chosen" : ""}`);
     b.dataset.id = c.id;
     b.style.left = pct(c.start, span);
-    b.style.width = pct(Math.max(c.length, 1), span);
     const shown = c.kind === "audio" ? c.start - SOUND_IN : c.start;
-    b.title = `${c.label.toUpperCase()}: ${Math.round(shown)} → ${Math.round(shown + c.length)} MS (${Math.round(c.length)} MS)` +
-      (c.kind === "video" ? ` · ${c.own ? "SET" : "AUTO"}${c.effect ? ` · ${EFFECT_SHORT[c.effect].toUpperCase()}` : ""}` : "");
-    if (c.kind === "audio" && c.peaks?.length) b.append(wave(c.peaks));
+    if (c.loop) {
+      const w = Math.max(1, span - c.start);
+      b.classList.add("loop");
+      b.style.width = pct(w, span);
+      b.title = `${c.label.toUpperCase()}: FROM ${Math.round(shown)} MS, ROUND AND ROUND (${Math.round(c.length)} MS A TIME)`;
+      if (c.peaks?.length) {
+        for (let k = 0; k * c.length < w && k < 200; k++) {
+          const svg = wave(c.peaks);
+          svg.style.left = pct(k * c.length, w);
+          svg.style.width = pct(c.length, w);
+          b.append(svg);
+        }
+      }
+    } else {
+      b.style.width = pct(Math.max(c.length, 1), span);
+      b.title = `${c.label.toUpperCase()}: ${Math.round(shown)} → ${Math.round(shown + c.length)} MS (${Math.round(c.length)} MS)` +
+        (c.kind === "video" ? ` · ${c.own ? "TIMED" : "AUTO"}${c.effect ? ` · ${EFFECT_SHORT[c.effect].toUpperCase()}` : ""}` : "");
+      if (c.kind === "audio" && c.peaks?.length) b.append(wave(c.peaks));
+    }
     b.append(el("span", "tl-label", c.kind === "audio" ? c.label
       : `${c.label}${c.effect ? ` · ${EFFECT_SHORT[c.effect]}` : ""} · ${Math.round(c.length)} ms`));
     if (c.kind === "video") b.append(el("i", "tl-grip"));
@@ -526,7 +550,7 @@
     state.shown = tl;
     state.dirty = false;
     state.width = tracksEl.clientWidth;
-    state.span = tl ? Math.max(1000, Math.round(tl.end)) + TAIL : 1000;
+    state.span = tl ? Math.max(1000, Math.round(tl.end), ...tl.sounds.filter((s) => s.loop).map((s) => s.start + 1000)) + TAIL : 1000;
     paintRuler(state.span);
     if (!tl) {
       state.model = null;
@@ -768,9 +792,11 @@
   function inspector(box) {
     if (state.picked.size) return pickedPanel(box);
     const c = chosenClip();
-    if (c) return clipPanel(box, c);
+    if (c?.kind === "audio") return soundPanel(box, c);
     head(box, "Timeline");
     pagePanel(box);
+    // A set chosen on the tracks opens in its list: in sight.
+    box.querySelector(".tl-set[open]")?.scrollIntoView({ block: "nearest" });
   }
 
   function pagePanel(box) {
@@ -781,54 +807,59 @@
     }
     box.append(api.section("Opening", [api.openingPicker(d)]));
     box.append(soundsSection());
-    box.append(clipsSection());
+    box.append(setsSection());
     box.append(api.section("Tracks", [
       note("Tracks only organise: anything can overlap anything. Drag a clip past the last track for a new one."),
       actions(api.actionButton("+ Video track", "blue", () => addTrack("video")), api.actionButton("+ Audio track", "blue", () => addTrack("audio"))),
     ]));
     box.append(timingSection());
-    box.append(api.section("Help", [keyList()]));
   }
 
-  /** Sounds: Add (into the project's library) beside the heading; the library, closed until opened, to drag from. */
+  /** The project's ambience (loops on every page), as { a, k }. */
+  const ambience = () => (api.site?.ambience || []).map((a, k) => ({ a, k }));
+  /** The loop playing this sound under the page, as on the tracks. */
+  function loopOf(src) {
+    const d = api.doc;
+    return state.model?.audio.find((x) => x.loop && (x.layer != null ? d.layers?.[x.layer]?.sound : api.site?.ambience?.[x.site]?.sound) === src);
+  }
+
+  /** Sounds: the project's, to drag onto a track; Add (a sound file) beside the heading, always there. */
   function soundsSection() {
     const d = api.doc;
     const list = api.projectSounds();
-    const tree = document.createElement("details");
-    tree.className = "tl-tree";
-    tree.open = state.libOpen;
-    tree.addEventListener("toggle", () => setLibOpen(tree.open));
-    tree.append(el("summary", "", `Library · ${list.length} sound${list.length === 1 ? "" : "s"}`));
-    const rows = el("div", "tl-tree-body");
-    if (!list.length) rows.append(note("No sounds in the project yet: Add brings one in."));
-    for (const src of list) rows.append(libraryRow(src));
-    tree.append(rows);
-    const body = [tree];
-    if (list.length) body.push(note("Drag a sound onto an audio track, or + puts it at the playhead."));
+    const body = [];
+    if (!list.length) body.push(note("No sounds in the project yet: Add brings one in."));
+    for (const src of list) body.push(soundRow(src));
+    // The project's ambience this page goes without.
+    for (const { a } of ambience().filter(({ a }) => (d.quiet || []).includes(a.sound))) {
+      const row = el("div", "tl-sound off");
+      row.append(el("span", "nm", `⟳ ${api.soundTitle(a.sound)} · off on this page`));
+      const back = el("button", "tl-mini wide", "Bring back");
+      back.type = "button";
+      back.addEventListener("click", () => { d.quiet = d.quiet.filter((s) => s !== a.sound); api.commit(); });
+      row.append(back);
+      body.push(row);
+    }
+    if (list.length) body.push(note("Drag a sound onto an audio track. + puts it at the playhead; ⟳ loops it under the page (ambience)."));
     if (api.isStartScreen() && !d.sound) body.push(actions(api.actionButton("Add power-up", "blue", () => { d.sound = true; d.soundFile = ""; api.commit(); })));
     const sec = api.section("Sounds", body);
-    // Add, beside the heading: opens (or closes) the choice of where the sound comes from, at the top.
-    const add = api.actionButton("Add", "orange", (e) => {
+    const sum = sec.querySelector("summary");
+    sum.append(el("small", "tl-count", String(list.length)));
+    // Add, beside the heading: straight to choosing a sound file.
+    const add = api.actionButton("Add", "orange", async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      state.adding = !state.adding;
-      sec.open = true;
-      sec.querySelector(".tl-adder")?.remove();
-      if (state.adding) sec.querySelector(".section-body").prepend(adder());
-      add.textContent = state.adding ? "Cancel" : "Add";
+      keepSound(await api.pickSoundFile());
     });
     add.classList.add("tl-sum-btn");
-    if (state.adding) {
-      add.textContent = "Cancel";
-      sec.open = true;
-      sec.querySelector(".section-body").prepend(adder());
-    }
-    sec.querySelector("summary").append(add);
+    add.title = "ADD A SOUND FILE TO THE PROJECT";
+    sum.append(add);
+    if (state.showSounds) { sec.open = true; state.showSounds = false; }
     return sec;
   }
 
-  /** A sound of the project's library: its name (drag it onto a track), play, + at the playhead, and out (if no page uses it). */
-  function libraryRow(src) {
+  /** A sound of the project: its name (drag it onto a track), play, + at the playhead, ⟳ ambience, and out (if no page uses it). */
+  function soundRow(src) {
     const name = api.soundTitle(src);
     const row = el("div", `tl-sound${src === state.fresh ? " fresh" : ""}`);
     row.title = "DRAG ONTO AN AUDIO TRACK";
@@ -840,162 +871,215 @@
       b.addEventListener("click", fn);
       return b;
     };
+    const loop = loopOf(src);
+    const loopBtn = mini("⟳", loop ? "ITS AMBIENCE LOOP: SHOW IT" : "LOOP IT UNDER THE PAGE (AMBIENCE)",
+      () => (loop ? choose(loop.id) : placeSound(src, 0, null, { loop: true })));
+    loopBtn.setAttribute("aria-pressed", String(!!loop));
     row.append(
       mini("▶", "PLAY IT", () => api.playSound(src)),
       mini("+", "PUT IT AT THE PLAYHEAD", () => placeSound(src, ready()?.t ?? 0)),
+      loopBtn,
     );
     if (!api.soundInUse(src)) row.append(mini("×", "TAKE IT OUT OF THE PROJECT", () => { api.dropSound(src); api.commit(); api.renderInspector(); }));
     row.addEventListener("pointerdown", (e) => dragSound(e, src, name));
     return row;
   }
 
-  /** Where a new sound comes from: a file, or your Sounds (Preferences), by folder. */
-  function adder() {
-    const box = el("div", "tl-adder");
-    box.append(actions(api.actionButton("From a file ...", "blue", async () => keepSound(await api.pickSoundFile()))));
-    const lib = api.librarySounds();
-    if (!lib.length) {
-      box.append(note("Your Sounds are empty: Edit, Preferences, Sounds brings in sound effects and voice clips of your own."));
-      return box;
-    }
-    box.append(note("Or from your Sounds (click one to add it):"));
-    const pick = (s) => {
-      const row = el("div", "tl-sound pickable");
-      row.title = "ADD IT TO THE PROJECT";
-      row.append(el("span", "nm", s.name));
-      const play = el("button", "tl-mini", "▶");
-      play.type = "button";
-      play.title = "PLAY IT";
-      play.addEventListener("click", (e) => { e.stopPropagation(); s.url().then((u) => u && window.TrekPadd?.audition?.(u)).catch(() => {}); });
-      row.append(play);
-      row.addEventListener("click", async () => keepSound(await api.takeSound(s.value)));
-      return row;
-    };
-    for (const s of lib.filter((x) => !x.group).sort((a, b) => a.name.localeCompare(b.name))) box.append(pick(s));
-    for (const g of [...new Set(lib.map((s) => s.group).filter(Boolean))].sort()) {
-      const tree = document.createElement("details");
-      tree.className = "tl-tree";
-      tree.open = state.addOpen.has(g);
-      tree.addEventListener("toggle", () => (tree.open ? state.addOpen.add(g) : state.addOpen.delete(g)));
-      tree.append(el("summary", "", api.groupLabel(g)));
-      const rows = el("div", "tl-tree-body");
-      for (const s of lib.filter((x) => x.group === g).sort((a, b) => a.name.localeCompare(b.name))) rows.append(pick(s));
-      tree.append(rows);
-      box.append(tree);
-    }
-    return box;
-  }
-
-  /** Clips: what each is (Frame and Content: the pieces in no clip of yours), to choose. */
-  function clipsSection() {
-    const clips = state.model?.video ?? [];
-    const list = el("div", "tl-cliplist");
-    for (const c of clips) {
-      const kind = c.key === "frame" || c.key === "content" ? c.key : "step";
-      const n = piecesOf(c.key).length;
-      const row = el("button", "tl-cliprow");
-      row.type = "button";
-      const text = el("span", "tx");
-      text.append(
-        el("b", "", `${c.label} · ${n} piece${n === 1 ? "" : "s"}`),
-        el("small", "", kind === "frame" ? "Bars, elbows, buttons and gauges in no clip of yours: drawn first, in the opening's style"
-          : kind === "content" ? "Words, pictures and the rest in no clip of yours: they come in once the frame stands"
-            : `${c.effect ? `Comes in: ${EFFECT_SHORT[c.effect]}` : "Each piece its own way"} · ${c.own ? "timed" : "auto"}`),
-      );
-      row.append(el("i", `sw ${kind}`), text);
-      row.addEventListener("click", () => choose(c.id));
-      list.append(row);
-    }
-    return api.section("Clips", [
-      note("Every piece comes in as part of a clip. Frame and Content hold the pieces you haven't put in a clip of your own: " +
-        "pick pieces on the page (Shift-click for more) to make one."),
-      clips.length ? list : note("Loading ..."),
+  /** Asset sets: a line each (like a sound), opening to show what's in it and how it comes in. */
+  function setsSection() {
+    const sets = state.model?.video ?? [];
+    const list = el("div", "tl-sets");
+    for (const c of sets) list.append(setRow(c));
+    return api.section("Asset Sets", [
+      note("Pieces that come in together. Pick pieces on the page (Shift-click for more) to make a set."),
+      sets.length ? list : note("Loading ..."),
     ]);
   }
+  function setRow(c) {
+    const kind = c.key === "frame" || c.key === "content" ? c.key : "step";
+    const n = piecesOf(c.key).length;
+    const row = document.createElement("details");
+    row.className = `tl-set ${kind}`;
+    row.dataset.id = c.id;
+    row.open = state.pick === c.id;
+    const sum = el("summary");
+    sum.append(el("i", `sw ${kind}`), el("span", "nm", c.label), el("small", "", `${n} piece${n === 1 ? "" : "s"}`));
+    row.append(sum);
+    if (row.open) {
+      const body = el("div", "tl-set-body");
+      body.append(...setFields(c));
+      row.append(body);
+    }
+    // One open at a time: it's the chosen set (its pieces marked on the page).
+    row.addEventListener("toggle", () => {
+      if (row.open && state.pick !== c.id) choose(c.id);
+      else if (!row.open && state.pick === c.id) choose(null);
+    });
+    return row;
+  }
 
-  /** Timing: what auto is, and putting every clip back to it. */
+  /** Timing: what auto is, and putting every set back to it. */
   function timingSection() {
     const d = api.doc;
     const timed = Object.values(d.steps || {}).some((c) => c.start != null || c.length != null || c.delay != null || c.at != null);
     const reset = api.actionButton("Reset all timing", "rose", () => {
       for (const key of Object.keys(d.steps || {})) for (const name of ["start", "length", "delay", "at"]) api.setTiming(d, key, name, null);
       api.commit();
-      api.toast("Every clip is on auto timing again");
+      api.toast("Every set is on auto timing again");
     });
     reset.disabled = !timed;
     return api.section("Timing", [
-      note("Auto timing: the frame draws first, then the content, then each clip in turn, sharing the time to the end of the sound. " +
-        "A clip you drag, or give a start or length, keeps its own time (outlined in white); double-click it for auto again."),
-      note(timed ? "Reset all timing puts every clip back to auto (their effects and sounds stay)." : "Everything is on auto timing now."),
+      note("Auto timing: the frame draws first, then the content, then each set in turn, sharing the time to the end of the sound. " +
+        "A set you drag, or give a start or length, keeps its own time (outlined in white); double-click it for auto again."),
+      note(timed ? "Reset all timing puts every set back to auto (their effects and sounds stay)." : "Everything is on auto timing now."),
       actions(reset),
     ]);
   }
 
-  function clipPanel(box, c) {
+  /** What's in a set and how it comes in: its name, times, track, effect and sound. */
+  function setFields(c) {
+    const d = api.doc;
+    const own = d.steps?.[c.key] || {};
+    const fields = [];
+    const pieces = piecesOf(c.key);
+    if (c.key === "frame") fields.push(note("Bars, elbows, buttons and gauges in no set of yours. They draw first, in the page's Opening style (above)."));
+    if (c.key === "content") fields.push(note("Words, pictures and the rest in no set of yours. They come in once the frame stands."));
+    if (c.step) {
+      const name = el("label", "field");
+      name.append(el("span", "", "Name"));
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = own.title || "";
+      input.placeholder = `Set ${c.key}`;
+      input.addEventListener("change", () => { api.setTiming(d, c.key, "title", input.value.trim() || null); api.commit(); });
+      name.append(input);
+      fields.push(name);
+    }
+    const row = el("div", "timing-row");
+    row.append(
+      msBox("Starts at (ms)", own.start, own.start == null ? c.start : null, (v) => { api.setTiming(d, c.key, "start", v); api.commit(); }),
+      msBox("Length (ms)", own.length, own.length == null ? c.length : null, (v) => { api.setTiming(d, c.key, "length", v); api.commit(); }),
+    );
+    fields.push(row, trackBox(c));
+    if (c.key !== "frame") fields.push(...effectFields(c));
+    if (c.step) {
+      const sound = document.createElement("select");
+      api.soundChoices(sound, own.sound || "none");
+      sound.value = own.sound || "none";
+      sound.addEventListener("change", async () => {
+        const v = sound.value === "none" ? null : await api.takeSound(sound.value);
+        if (v !== null && !/^sounds\//.test(v || "")) return;
+        api.setTiming(d, c.key, "sound", v);
+        api.commit();
+      });
+      const wrap = el("label", "field");
+      wrap.append(el("span", "", "Sound as it comes in"), sound);
+      fields.push(wrap);
+    }
+    const buttons = actions(
+      api.actionButton("Play it", "blue", () => seek(Math.max(0, c.start - 300), true)),
+      api.actionButton("Pick its pieces", "orange", () => { state.picked = new Set(pieces.map((p) => p.id)); state.pick = null; paintPicks(); api.renderInspector(); }),
+      api.actionButton("Reset to auto", "blue", () => autoClip(c)),
+    );
+    if (c.step) buttons.append(api.actionButton("Break up the set", "rose", () => removeClip(c)));
+    fields.push(buttons);
+    return fields;
+  }
+
+  /** A volume, 0 to 100 %, kept as 0 to 1 (1 left out). */
+  function volumeBox(l) {
+    const wrap = el("label", "field");
+    const cap = el("span", "", "");
+    const input = document.createElement("input");
+    input.type = "range";
+    input.min = "0";
+    input.max = "100";
+    input.step = "5";
+    input.value = String(Math.round((l.volume ?? 1) * 100));
+    const show = () => { cap.textContent = `Volume ${input.value} %`; };
+    show();
+    input.addEventListener("input", show);
+    input.addEventListener("change", () => {
+      const v = Number(input.value) / 100;
+      if (v >= 1) delete l.volume;
+      else l.volume = v;
+      api.commit();
+    });
+    wrap.append(cap, input);
+    return wrap;
+  }
+  function checkBox(text, on, onSet) {
+    const wrap = el("label", "check");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = on;
+    input.addEventListener("change", () => onSet(input.checked));
+    wrap.append(input, document.createTextNode(text));
+    return wrap;
+  }
+
+  /** A sound on the tracks: when it starts, its track, and (a sound of its own) its volume, whether it loops, on which pages. */
+  function soundPanel(box, c) {
     const d = api.doc;
     head(box, c.label, () => choose(null));
-    if (c.kind === "video") {
-      const own = d.steps?.[c.key] || {};
-      const fields = [];
-      if (c.step) {
-        const name = el("label", "field");
-        name.append(el("span", "", "Name"));
-        const input = document.createElement("input");
-        input.type = "text";
-        input.value = own.title || "";
-        input.placeholder = `Clip ${c.key}`;
-        input.addEventListener("change", () => { api.setTiming(d, c.key, "title", input.value.trim() || null); api.commit(); });
-        name.append(input);
-        fields.push(name);
-      }
-      const row = el("div", "timing-row");
-      row.append(
-        msBox("Starts at (ms)", own.start, own.start == null ? c.start : null, (v) => { api.setTiming(d, c.key, "start", v); api.commit(); }),
-        msBox("Length (ms)", own.length, own.length == null ? c.length : null, (v) => { api.setTiming(d, c.key, "length", v); api.commit(); }),
-      );
-      fields.push(row, trackBox(c));
-      const pieces = piecesOf(c.key);
-      fields.push(note(`${pieces.length} piece${pieces.length === 1 ? "" : "s"}` + (c.step ? "" : `: those in no clip${c.key === "frame" ? " drawn as the frame (bars, elbows, buttons ...)" : " that aren't the frame (words, pictures ...)"}`)));
-      if (c.key === "frame") fields.push(note("The frame draws in the page's Opening style (Close, then Opening)."));
-      else fields.push(...effectFields(c));
-      if (c.step) {
-        const sound = document.createElement("select");
-        api.soundChoices(sound, own.sound || "none");
-        sound.value = own.sound || "none";
-        sound.addEventListener("change", async () => {
-          const v = sound.value === "none" ? null : await api.takeSound(sound.value);
-          if (v !== null && !/^sounds\//.test(v || "")) return;
-          api.setTiming(d, c.key, "sound", v);
-          api.commit();
-        });
-        const wrap = el("label", "field");
-        wrap.append(el("span", "", "Sound as it comes in"), sound);
-        fields.push(wrap);
-      }
-      const buttons = actions(
-        api.actionButton("Play it", "blue", () => seek(Math.max(0, c.start - 300), true)),
-        api.actionButton("Pick its pieces", "orange", () => { state.picked = new Set(pieces.map((p) => p.id)); state.pick = null; paintPicks(); api.renderInspector(); }),
-        api.actionButton("Reset to auto", "blue", () => autoClip(c)),
-      );
-      if (c.step) buttons.append(api.actionButton("Ungroup", "rose", () => removeClip(c)));
-      box.append(api.section("Clip", [...fields, buttons]));
-      return;
-    }
-    // A sound.
     const fields = [];
     if (c.lead) {
       fields.push(msBox("Starts at (ms)", d.steps?.lead?.start ?? null, d.steps?.lead?.start == null ? 0 : null, (v) => { api.setTiming(d, "lead", "start", v); api.commit(); }));
       fields.push(note("The opening is timed to this sound: the frame stands as it peaks, and its key presses light up pieces."));
-    } else if (c.layer != null) {
-      const l = d.layers[c.layer];
+    } else if (c.layer != null || c.site != null) {
+      const l = c.layer != null ? d.layers[c.layer] : api.site.ambience[c.site];
       fields.push(msBox("Starts at (ms)", Math.round((l?.at ?? 0) * 1000), null, (v) => { l.at = Math.max(0, v ?? 0) / 1000; api.commit(); }));
+      fields.push(volumeBox(l));
+      if (c.layer != null) {
+        fields.push(checkBox("Loops under the page (ambience)", !!l.loop, (on) => {
+          if (on) l.loop = true;
+          else delete l.loop;
+          api.commit();
+        }));
+      }
+      if (c.loop) {
+        fields.push(checkBox("On every page", c.site != null, (on) => everyPage(c, on)));
+        fields.push(note(c.site != null
+          ? "It plays under every page of the project, carrying on from page to page."
+          : "It keeps going once the opening is done, until the page is left. On every page, it carries on from page to page."));
+      }
     } else {
-      fields.push(note("It plays as its clip comes in. Drag it along to give it a time of its own."));
+      fields.push(note("It plays as its set comes in. Drag it along to give it a time of its own."));
     }
     fields.push(trackBox(c));
-    const buttons = actions(api.actionButton("Remove", "rose", () => removeClip(c)));
-    if (c.lead) buttons.prepend(api.actionButton("From the start", "blue", () => autoClip(c)));
+    const buttons = actions();
+    if (c.lead) buttons.append(api.actionButton("From the start", "blue", () => autoClip(c)));
+    if (c.site != null) {
+      buttons.append(
+        api.actionButton("Not on this page", "rose", () => removeClip(c)),
+        api.actionButton("Off every page", "rose", () => {
+          api.site.ambience.splice(c.site, 1);
+          for (const p of api.site.pages) if (p.quiet) p.quiet = p.quiet.filter((s) => api.site.ambience.some((a) => a.sound === s));
+          state.pick = null;
+          api.commit();
+        }),
+      );
+    } else buttons.append(api.actionButton("Remove", "rose", () => removeClip(c)));
     box.append(api.section("Sound", [...fields, buttons]));
+  }
+
+  /** A loop onto every page of the project (the project's ambience), or back to this page only. */
+  function everyPage(c, on) {
+    const d = api.doc, site = api.site;
+    site.ambience ||= [];
+    if (on && c.layer != null) {
+      const [l] = d.layers.splice(c.layer, 1);
+      site.ambience.push({ sound: l.sound, at: l.at, loop: true, ...(l.track ? { track: l.track } : {}), ...(l.volume != null ? { volume: l.volume } : {}) });
+      d.quiet = (d.quiet || []).filter((s) => s !== l.sound);
+      state.pick = `site-${site.ambience.length - 1}`;
+      api.toast(`${api.soundTitle(l.sound)} plays under every page now`);
+    } else if (!on && c.site != null) {
+      const [a] = site.ambience.splice(c.site, 1);
+      d.layers.push({ ...a, loop: true });
+      state.pick = `layer-${d.layers.length}`;
+      api.toast(`${api.soundTitle(a.sound)} plays under this page only now`);
+    }
+    api.commit();
   }
 
   function pickedPanel(box) {
@@ -1003,19 +1087,19 @@
     const pieces = d.pieces.filter((p) => state.picked.has(p.id));
     head(box, `${pieces.length} piece${pieces.length === 1 ? "" : "s"} picked`, closePicks);
     const names = note(pieces.slice(0, 8).map((p) => api.pieceName(p)).join(" · ") + (pieces.length > 8 ? ` · and ${pieces.length - 8} more` : ""));
-    const clips = (state.model?.video ?? []).filter((c) => c.step);
-    const nodes = [names, actions(api.actionButton("Make a clip", "orange", () => makeClip(state.picked)))];
-    if (clips.length) {
+    const sets = (state.model?.video ?? []).filter((c) => c.step);
+    const nodes = [names, actions(api.actionButton("Make a set", "orange", () => makeClip(state.picked)))];
+    if (sets.length) {
       const move = document.createElement("select");
-      move.add(new Option("Move to a clip ...", ""));
-      for (const c of clips) move.add(new Option(c.label, c.key));
+      move.add(new Option("Move to a set ...", ""));
+      for (const c of sets) move.add(new Option(c.label, c.key));
       move.addEventListener("change", () => { if (move.value) moveToClip(state.picked, move.value); });
       const wrap = el("label", "field");
       wrap.append(el("span", "", "Or"), move);
       nodes.push(wrap);
     }
     const out = actions();
-    if (pieces.some((p) => p.openStep)) out.append(api.actionButton("Out of their clip", "rose", () => moveToClip(state.picked, null)));
+    if (pieces.some((p) => p.openStep)) out.append(api.actionButton("Out of their set", "rose", () => moveToClip(state.picked, null)));
     out.append(
       api.actionButton("Edit in Build", "blue", () => api.selectInBuild([...state.picked])),
     );
@@ -1023,6 +1107,7 @@
     box.append(api.section("Pieces", nodes));
   }
 
+  /** The Timeline's keys, for Help (the Help menu). */
   function keyList() {
     const list = el("dl", "keys");
     for (const [k, what] of [
@@ -1034,10 +1119,11 @@
       ["Drag its end", "Its length"],
       ["Double-click a clip", "Back to auto timing"],
       ["Alt · Shift while dragging", "Don't snap · 1 ms steps"],
-      ["Del", "Ungroup the chosen clip, or remove the chosen sound"],
+      ["Del", "Break up the chosen set, or remove the chosen sound"],
       ["Esc", "Close (back to the page's panel)"],
       ["Ctrl+Z · Ctrl+Y", "Undo · redo"],
       ["Ctrl+1 · Ctrl+2", "Build · Timeline"],
+      ["F1", "Help"],
     ]) list.append(el("dt", "", k), el("dd", "", what));
     return list;
   }
@@ -1201,7 +1287,7 @@
     /** The project changed (an edit here, undo, another page): the page and the tracks follow. */
     changed() {
       if (!on) return;
-      if (state.pick && !clipById(state.pick) && !/^(step-\d+|layer-\d+|lead)$/.test(state.pick)) state.pick = null;
+      if (state.pick && !clipById(state.pick) && !/^(step-\d+|layer-\d+|site-\d+|lead)$/.test(state.pick)) state.pick = null;
       for (const id of [...state.picked]) if (!api.doc.pieces.some((p) => p.id === id)) state.picked.delete(id);
       // The panel shows the clips as they now are (tracks, effects), before the page catches up with their times.
       if (state.shown) state.model = modelOf(state.shown);
@@ -1211,6 +1297,7 @@
     },
 
     inspector,
+    keys: () => keyList(),
     key: (key, shift) => on && onKey(key, shift),
   };
 })();

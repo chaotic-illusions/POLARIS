@@ -226,6 +226,22 @@
     </form>
   </dialog>
 
+  <!-- Help (the Help menu, F1): how each view works and its keys. builder.js fills it. -->
+  <dialog id="help" class="prefs help" aria-labelledby="help-title">
+    <form method="dialog">
+      <header class="prefs-head">
+        <span class="pill rose title" id="help-title">Help</span>
+        <span class="fill"></span>
+        <button class="pill blue" value="done">Done</button>
+      </header>
+      <nav class="prefs-tabs" role="tablist" aria-label="Help">
+        <button type="button" class="pill" role="tab" data-help="build" aria-selected="true">Build</button>
+        <button type="button" class="pill" role="tab" data-help="timeline" aria-selected="false" tabindex="-1">Timeline</button>
+      </nav>
+      <div id="help-body" role="tabpanel"></div>
+    </form>
+  </dialog>
+
   <!-- The project's pages, under its name: each publishes as name.html. -->
   <div id="pages-menu" class="menu pages bar-menu" popover>
     <span class="pill orange title" id="pages-project">Project</span>

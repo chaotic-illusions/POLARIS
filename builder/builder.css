@@ -14,13 +14,13 @@ body.builder {
 /* Everything in the app is in capitals, form fields and buttons too (they don't inherit it on their own). */
 input, textarea, select, option, button { text-transform: uppercase; letter-spacing: 0.02em; }
 
-.topbar { display: flex; gap: 6px; align-items: stretch; height: 38px; padding: 10px 12px 6px; }
-.topbar .fill { flex: 1; background: var(--lilac); min-width: 20px; border-radius: 0 19px 19px 0; }
-.topbar .pill { font-size: 21px; padding: 0 1em; }
+.topbar { display: flex; gap: 6px; align-items: stretch; height: 42px; padding: 10px 12px 6px; }
+.topbar .fill { flex: 1; background: var(--lilac); min-width: 20px; border-radius: 0 21px 21px 0; }
+.topbar .pill { font-size: 25px; padding: 0 1em; }
 /* The menu bar: File, Edit, Arrange, Group, then Pages; the first is rounded like a header's end cap. */
 .menubar { display: flex; gap: 6px; }
 .menu-top { border-radius: 0; letter-spacing: 0.06em; }
-.menu-top.first { border-radius: 19px 0 0 19px; padding-left: 1.3em; }
+.menu-top.first { border-radius: 21px 0 0 21px; padding-left: 1.3em; }
 .menu-top:hover, .menu-top:focus-visible { filter: brightness(1.15); }
 /* After the menus: the project's name and the page on the board, as an LCARS header reads. */
 .project-name {
@@ -30,17 +30,17 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
 .project-name small { font-size: 0.62em; color: var(--peach); }
 /* Each menu drops from its name (builder.js places it). */
 .menu.bar-menu { position: fixed; inset: auto; margin: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
-.menu.cmd-menu { width: 270px; gap: 5px; }
-.cmd-menu button { display: flex; align-items: baseline; gap: 0.8em; font-size: 17px; padding: 0.3em 1em; }
-.cmd-menu button small { margin-left: auto; font-size: 0.72em; opacity: 0.75; white-space: nowrap; }
+.menu.cmd-menu { width: 350px; gap: 6px; }
+.menu.cmd-menu button { display: flex; align-items: baseline; gap: 0.8em; font-size: 22px; padding: 0.3em 1em; }
+.menu.cmd-menu button small { margin-left: auto; font-size: 0.78em; opacity: 0.8; white-space: nowrap; }
 .cmd-menu button:disabled { opacity: 0.35; cursor: default; }
-.menu.pages { width: 380px; }
+.menu.pages { width: 420px; }
 .menu .title.sub { margin-top: 10px; font-size: 15px; }
 .pages-list { display: flex; flex-direction: column; gap: 6px; }
-.menu.pages button { font-size: 20px; padding: 0.35em 1em; text-align: left; display: flex; align-items: baseline; gap: 0.6em; }
+.menu.pages button { font-size: 22px; padding: 0.35em 1em; text-align: left; display: flex; align-items: baseline; gap: 0.6em; }
 .menu.pages button small { margin-left: auto; font-size: 0.7em; opacity: 0.75; }
 .menu.pages button[aria-current="page"] { background: var(--orange); }
-.menu.pages [data-cmd="template"] { font-size: 16px; }
+.menu.pages [data-cmd="template"] { font-size: 19px; }
 
 .workspace {
   display: grid;
@@ -236,8 +236,8 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
 .menu:popover-open { display: flex; }
 .menu::backdrop { background: rgb(0 0 0 / 0.5); }
 .menu .title { border-radius: 16px 0 0 16px; font-size: 20px; padding: 0.15em 1em; text-align: left; }
-.menu button { font-size: 16px; padding: 0.4em 1em; text-align: left; }
-.menu .note { margin: 4px 0 0; font-size: 13px; color: #888; text-transform: uppercase; letter-spacing: 0; line-height: 1.35; }
+.menu button { font-size: 19px; padding: 0.4em 1em; text-align: left; }
+.menu .note { margin: 4px 0 0; font-size: 16px; color: #888; text-transform: uppercase; letter-spacing: 0; line-height: 1.35; }
 
 /* Start screen: an LCARS frame over the builder, until a project is opened or started. */
 .splash { position: fixed; inset: 0; z-index: 20000; margin: 0; display: grid; place-items: center; background: #000; }
@@ -306,6 +306,11 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
   color: var(--dkblue);
 }
 .prefs::backdrop { background: rgb(0 0 0 / 0.7); }
+/* Help (the Help menu): big, easy-to-read text. */
+.prefs.help { width: min(900px, calc(100vw - 40px)); }
+.help #help-body { margin-top: 14px; }
+.help #help-body .note { font-size: 19px; color: #bbb; line-height: 1.4; margin: 0 0 12px; }
+.help .keys { margin-top: 18px; padding-top: 14px; border-top: 1px solid #222; }
 .prefs-head { display: flex; gap: 6px; height: 36px; }
 .prefs-head .title { border-radius: 18px 0 0 18px; font-size: 20px; }
 .prefs-head .fill { flex: 1; background: var(--lilac); }
@@ -453,10 +458,10 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
 .inspector .step-box h3 { margin: 2px 0 4px; color: var(--peach); font-size: 15px; font-weight: 400; letter-spacing: 0.06em; }
 /* Every keyboard shortcut, in Help. */
 /* Key lists: each key, then what it does under it (room for words at a readable size). */
-.inspector .keys { margin: 6px 0 0; font-size: 16px; line-height: 1.3; }
-.inspector .keys dt { color: var(--peach); margin-top: 8px; }
-.inspector .keys dt:first-child { margin-top: 0; }
-.inspector .keys dd { margin: 1px 0 0; color: #bbb; }
+/* Keys, in Help: each above what it does. */
+.keys { margin: 6px 0 0; font-size: 19px; line-height: 1.3; display: grid; grid-template-columns: max-content 1fr; gap: 8px 22px; }
+.keys dt { color: var(--peach); }
+.keys dd { margin: 0; color: #ccc; }
 
 /* The opening, as tiles with a picture each; the chosen (or pointed-at) one described under them. */
 .opening-pick .op-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -485,35 +490,23 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
 .inspector .section > summary .tl-sum-btn { margin-left: auto; font-size: 14px; padding: 0.15em 0.9em; letter-spacing: 0.04em; }
 .inspector .pill:disabled { opacity: 0.35; cursor: default; }
 
-/* Trees in the panel, like a file explorer: a row with an arrow that turns down when opened. */
-.tl-tree { margin: 4px 0; }
-.tl-tree > summary {
-  display: flex; align-items: center; gap: 8px; padding: 5px 2px; cursor: pointer; list-style: none;
-  color: var(--peach); font-size: 16px; letter-spacing: 0.04em;
-}
-.tl-tree > summary::-webkit-details-marker { display: none; }
-.tl-tree > summary::before {
-  content: ""; width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 7px;
-  border-color: transparent transparent transparent currentColor; transition: transform 0.12s;
-}
-.tl-tree[open] > summary::before { transform: rotate(90deg); }
-.tl-tree > summary:hover { color: #fff; }
-.tl-tree-body { padding-left: 15px; }
+/* Sounds: the project's, a line each (drag it onto a track), with its count and Add beside the heading. */
+.inspector .section > summary .tl-count { color: #888; font-size: 15px; margin-left: 4px; }
 .tl-sound {
   display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 8px; margin: 2px 0; border-radius: 8px;
-  background: #12121c; color: var(--peach); font-size: 15px; cursor: grab; touch-action: none; user-select: none;
+  background: #12121c; color: var(--peach); font-size: 16px; cursor: grab; touch-action: none; user-select: none;
 }
-.tl-sound.pickable { cursor: pointer; }
 .tl-sound:hover { background: #1d1d3a; }
 .tl-sound.fresh { outline: 1px solid #FFCC66; }
+.tl-sound.off { cursor: default; color: #888; }
 .tl-sound .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-mini {
   flex: none; width: 26px; height: 22px; padding: 0; border: 0; border-radius: 6px;
   background: #2a2a40; color: var(--peach); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer;
 }
+.tl-mini.wide { width: auto; padding: 0 8px; }
 .tl-mini:hover { background: var(--blue); color: #000; }
-.tl-adder { margin: 0 0 8px; padding: 6px 8px 8px; border: 1px dashed #444; border-radius: 10px; }
-.tl-adder .note { margin: 8px 0 2px; }
+.tl-mini[aria-pressed="true"] { background: var(--lilac); color: #000; }
 .tl-ghost {
   position: fixed; z-index: 10000; pointer-events: none; padding: 3px 10px; border-radius: 8px;
   background: #1d1d3a; border: 1px solid var(--blue); color: var(--peach); font-size: 14px; letter-spacing: 0.04em;
@@ -521,20 +514,28 @@ input, textarea, select, option, button { text-transform: uppercase; letter-spac
 }
 .tl-lane.drop { background: rgb(153 204 255 / 0.14); outline: 1px dashed var(--blue); outline-offset: -1px; }
 
-/* Clips, explained: a swatch of its colour on the tracks, its name and pieces, and what it is. */
-.inspector .tl-cliplist { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
-.tl-cliprow {
-  display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border: 1px solid #222; border-radius: 10px;
-  background: #0d0d14; color: var(--peach); font: inherit; text-align: left; text-transform: uppercase; cursor: pointer;
+/* Asset sets: a line each (its colour on the tracks, its name, its pieces), opening like a folder to what's in it. */
+.inspector .tl-sets { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.tl-set > summary {
+  display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; cursor: pointer; list-style: none;
+  background: #12121c; color: var(--peach); font-size: 16px; letter-spacing: 0.04em;
 }
-.tl-cliprow:hover { border-color: #555; background: #15151f; }
-.tl-cliprow .sw { flex: none; width: 22px; height: 14px; margin-top: 3px; border-radius: 7px; }
-.tl-cliprow .sw.frame { background: var(--orange); }
-.tl-cliprow .sw.content { background: #FF9966; }
-.tl-cliprow .sw.step { background: var(--lilac); }
-.tl-cliprow .tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.tl-cliprow b { font-weight: 400; font-size: 16px; letter-spacing: 0.04em; }
-.tl-cliprow small { font-size: 14px; color: #999; line-height: 1.25; }
+.tl-set > summary::-webkit-details-marker { display: none; }
+.tl-set > summary::before {
+  content: ""; flex: none; width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 7px;
+  border-color: transparent transparent transparent currentColor; transition: transform 0.12s;
+}
+.tl-set[open] > summary::before { transform: rotate(90deg); }
+.tl-set > summary:hover { background: #1d1d3a; }
+.tl-set[open] > summary { background: #1d1d3a; color: #fff; }
+.tl-set .sw { flex: none; width: 20px; height: 12px; border-radius: 6px; }
+.tl-set .sw.frame { background: var(--orange); }
+.tl-set .sw.content { background: #FF9966; }
+.tl-set .sw.step { background: var(--lilac); }
+.tl-set .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-set summary small { flex: none; color: #888; font-size: 14px; }
+.tl-set-body { margin: 4px 0 10px 14px; padding-left: 10px; border-left: 2px solid #2a2a40; }
+.inspector input[type="range"] { width: 100%; accent-color: var(--orange); }
 
 /* ---- The Timeline view (View, Timeline; builder/timeline.js): the page at the playhead, its transport, its tracks. ---- */
 body.timeline-on .tools, body.timeline-on #stage { display: none; }
@@ -598,6 +599,11 @@ body.timeline-on .tools, body.timeline-on #stage { display: none; }
 .tl-clip.audio path { fill: #99CCFF; opacity: 0.85; }
 .tl-clip .tl-label { position: relative; overflow: hidden; text-overflow: ellipsis; }
 .tl-clip.audio .tl-label { text-shadow: 0 0 3px #000, 0 0 3px #000; }
+/* A loop (ambience): round and round to the end of the tracks, fading out there as it goes on. */
+.tl-clip.audio.loop { border-right: 0; border-radius: 4px 0 0 4px; border-color: var(--lilac);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+.tl-clip.audio.loop svg { right: auto; }
+.tl-clip.audio.loop path { fill: #CC99CC; }
 .tl-clip.own { box-shadow: inset 0 0 0 2px #fff; }
 .tl-clip.chosen { outline: 2px solid #FFCC66; outline-offset: 1px; z-index: 1; }
 .tl-clip.dragging { cursor: grabbing; filter: brightness(1.2); z-index: 2; }

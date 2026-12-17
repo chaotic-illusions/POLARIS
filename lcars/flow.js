@@ -64,6 +64,12 @@
  * Layered sounds play on top of it (a voice over the power-up, say), each
  * from its own start time, and don't change the opening's timing:
  *   data-flow-layers='[{"sound": "sounds/voice.mp3", "at": 1.5}]'
+ * A layer may loop ("loop": true: ambience, a bed under the page that keeps
+ * going once the opening is done) and have a volume ("volume": 0 to 1). A page
+ * without an opening carries only its loops (data-flow-layers, no data-flow),
+ * and plays them as soon as sound may play. Going to another page, a loop
+ * plays on as the page leaves, and the next page picks the same sound up
+ * where it was (sessionStorage), so a bed shared by pages runs on.
  *
  * Groups: pieces with data-group="name" stay hidden (pieces.css) until
  * something with data-opens="name" is clicked (or pressed with Enter or
@@ -600,6 +606,8 @@
   /** Build a page on. */
   function play(root = document.querySelector("[data-flow]") || document.body, opts = {}) {
     stop();
+    keepLoops = false;
+    for (const quiet of kept.splice(0)) quiet(); // loops left playing by a leave that didn't go anywhere
     document.documentElement.classList.remove("flow-pending");
     closeGroups(root);
     if (reduced()) return announce(root);
@@ -654,14 +662,16 @@
     });
   }
 
-  /** data-flow-layers (or opts.layers): [{ sound: url, at: seconds }], read safely. */
+  /** data-flow-layers (or opts.layers): [{ sound: url, at: seconds, loop, volume (0 to 1), id }], read safely. */
   function layerConfig(root, opts) {
     let list = opts.layers;
     if (!list) try { list = JSON.parse(root.dataset.flowLayers || "[]"); } catch { list = []; }
     return (Array.isArray(list) ? list : [])
       .filter((l) => l && typeof l.sound === "string" && l.sound)
       .map((l) => ({ sound: l.sound, at: Number.isFinite(Number(l.at)) && Number(l.at) > 0 ? Number(l.at) : 0,
-        name: typeof l.name === "string" ? l.name : "" }));
+        name: typeof l.name === "string" ? l.name : "", loop: l.loop === true,
+        volume: l.volume != null && Number.isFinite(Number(l.volume)) ? clamp(Number(l.volume), 0, 1) : 1,
+        id: typeof l.id === "string" && /^[\w-]{1,40}$/.test(l.id) ? l.id : "" }));
   }
 
   /**
@@ -826,6 +836,7 @@
     if (clock) return clock.opening({ render, sound, timeline });
     sound.play(0);
     const t0 = performance.now();
+    lateLoops(audio.layers || [], !!audio.ok, run, () => performance.now() - t0);
     const tick = (now) => {
       run.frame = render(now - t0) ? requestAnimationFrame(tick) : 0;
     };
@@ -1126,8 +1137,13 @@
       track("power-up", "Power-up", lead + 50, end);
     }
     (audio.layers || []).forEach((l, i) => {
-      const buf = sounds.files.get(l.sound), at = 50 + l.at * 1000;
-      if (buf) track(`layer-${i + 1}`, l.name || fileName(l.sound), at, clip(buf, at));
+      const buf = sounds.files.get(l.sound), at = 50 + l.at * 1000, id = l.id || `layer-${i + 1}`, name = l.name || fileName(l.sound);
+      if (!buf) return;
+      if (!l.loop) return void track(id, name, at, clip(buf, at, l.volume));
+      // A loop goes on past the opening: its track is one time round (marked loop), and the opening doesn't wait for it.
+      const len = buf.duration * 1000;
+      if (audio.ok) plan.clips.push({ buf, at, gain: l.volume, loop: name });
+      plan.tracks.push({ id, label: name, start: Math.round(at), length: Math.round(len), loop: true, peaks: peaks([{ buf, at, gain: 1 }], at, at + len) });
     });
     for (const s of steps) {
       const buf = s.sound && sounds.files.get(s.sound);
@@ -1174,9 +1190,16 @@
     limit.attack.value = 0.002;
     limit.release.value = 0.1;
     master.connect(limit).connect(out);
-    const nodes = [];
+    const nodes = [], loops = [], loopNames = [];
+    const loopOut = ctx.createGain(); // loops apart: they may play on as the page leaves
+    loopOut.connect(ctx.destination);
     for (const c of plan.clips) {
       const t = T0 + c.at / 1000, late = now - t;
+      if (c.loop) {
+        loops.push(startLoop(c, t, now, loopOut));
+        loopNames.push(c.loop);
+        continue;
+      }
       if (late >= c.buf.duration) continue;
       const src = ctx.createBufferSource(), g = ctx.createGain();
       src.buffer = c.buf;
@@ -1209,13 +1232,96 @@
       const t = ctx.currentTime;
       out.gain.setTargetAtTime(0, t, 0.04);
       for (const n of nodes) try { n.stop(t + 0.25); } catch { /* done already */ }
+      if (!loops.length) return;
+      const quiet = () => {
+        const t = ctx.currentTime;
+        loopOut.gain.setTargetAtTime(0, t, 0.04);
+        for (const n of loops) try { n.stop(t + 0.25); } catch { /* done already */ }
+        for (const name of loopNames) if (loopsNow.get(name)?.node && loops.includes(loopsNow.get(name).node)) loopsNow.delete(name);
+      };
+      if (keepLoops) kept.push(quiet);
+      else quiet();
     };
+  }
+
+  /*
+   * Loops (ambience). One starts at t (on the sound's clock), or now if that has
+   * passed, part way round as it would be by then; or, carried from the page
+   * before (the same sound, starting with the page), where that one was.
+   */
+  const loopsNow = new Map(); // name -> { origin (when it was at its start, sound's clock), dur, node }
+  let keepLoops = false;      // leaving: loops play on until the next page takes over
+  const kept = [];            // ways to stop loops left playing (a leave that didn't go anywhere)
+  const CARRY_KEY = "lcars-flow:loops";
+  const mod = (a, n) => ((a % n) + n) % n;
+  function startLoop(c, t, now, dest) {
+    const { ctx } = sounds, dur = c.buf.duration;
+    const at = Math.max(t, now);
+    const from = c.at <= 100 ? carried(c.loop) : null;
+    const origin = from != null ? at - from : t;
+    const src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = c.buf;
+    src.loop = true;
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(c.gain ?? 1, at + 0.12); // no click as it comes in part way round
+    src.connect(g).connect(dest);
+    src.start(at, mod(at - origin, dur));
+    loopsNow.set(c.loop, { origin, dur, node: src });
+    return src;
+  }
+  /** Where a loop of this name was on the page before (seconds into it, now), if it was playing as that page left. */
+  function carried(name) {
+    if (window.LcarsPreviewClock) return null; // a preview is the same from any moment
+    try {
+      const all = JSON.parse(sessionStorage.getItem(CARRY_KEY) || "{}"), k = all[name];
+      if (!k || !(Date.now() - k.when < 15000)) return null;
+      delete all[name];
+      sessionStorage.setItem(CARRY_KEY, JSON.stringify(all));
+      return k.pos + (Date.now() - k.when) / 1000;
+    } catch { return null; }
+  }
+  addEventListener("pagehide", () => {
+    const { ctx } = sounds;
+    if (!ctx || ctx.state !== "running" || !loopsNow.size) return;
+    const all = {};
+    for (const [name, { origin, dur }] of loopsNow) all[name] = { pos: mod(ctx.currentTime - origin, dur), when: Date.now() };
+    try { sessionStorage.setItem(CARRY_KEY, JSON.stringify(all)); } catch { /* storage unavailable */ }
+  });
+  /** Sound may play (now, or once the visitor has clicked). */
+  function allowed() {
+    const ctx = sounds.context();
+    if (!ctx) return new Promise(() => {});
+    if (ctx.state === "running") return Promise.resolve();
+    ctx.resume().catch(() => {});
+    return new Promise((done) => {
+      const check = () => { if (ctx.state === "running") { ctx.removeEventListener("statechange", check); done(); } };
+      ctx.addEventListener("statechange", check);
+    });
+  }
+  /**
+   * Loops that couldn't start with the opening (sound not allowed yet, or the
+   * file still loading) start once they can, part way round as they'd be by
+   * then. elapsed(): ms since the page's start; run: the opening they belong
+   * to (null: a page without one).
+   */
+  function lateLoops(layers, ok, run, elapsed) {
+    for (const l of layers) {
+      if (!l.loop || (ok && sounds.files.get(l.sound))) continue;
+      sounds.loadFile(l.sound).then((loaded) => loaded && allowed().then(() => {
+        if (run && running !== run) return;
+        const buf = sounds.files.get(l.sound);
+        if (!buf) return;
+        const hush = playPlan({ clips: [{ buf, at: 50 + l.at * 1000, gain: l.volume, loop: l.name || fileName(l.sound) }], ticks: [] }, elapsed());
+        if (run) run.cleanup.push(hush);
+      }));
+    }
   }
 
   /* ---------------- leaving ---------------- */
 
   /** Take the page down (the build, backwards and quicker), then go to url. */
   function leave(root, url) {
+    keepLoops = true;
     stop();
     const go = () => { location.href = url; };
     const p = !reduced() && plan(root, {});
@@ -1426,7 +1532,16 @@
   document.head.append(style);
   const begin = () => {
     const root = document.querySelector("[data-flow]");
-    if (!root) return document.documentElement.classList.remove("flow-pending");
+    if (!root) {
+      document.documentElement.classList.remove("flow-pending");
+      // No opening, but ambience: its loops, from the page's start.
+      const host = document.querySelector("[data-flow-layers]");
+      if (host && !window.LcarsPreviewClock) {
+        const t0 = performance.now();
+        lateLoops(layerConfig(host, {}), false, null, () => performance.now() - t0);
+      }
+      return;
+    }
     if (root.hasAttribute("data-flow-sound")) {
       const own = root.getAttribute("data-flow-sound");
       own ? sounds.loadFile(own) : sounds.load();
